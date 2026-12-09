@@ -1,0 +1,54 @@
+#ifndef MAINWINDOW_H
+#define MAINWINDOW_H
+
+#include <QMainWindow>
+#include <QVector>
+
+namespace Ui { class MainWindow; }
+class CalWorker;
+class QThread;
+class QCloseEvent;
+class QTimer;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget *parent = 0);
+    ~MainWindow();
+
+private slots:
+    void refreshPorts();
+    void readInstrumentSettings();
+    void pollLibreCal();
+    void onPortSelectionChanged();
+    void onAllowUnstableToggled(bool);
+    void rebuildSteps();
+    void startCalibration();
+    void stopCalibration();
+    void onLog(const QString &line);
+    void onStepStart(int index);
+    void onStepDone(int index, bool ok);
+    void onFinished(bool ok, const QString &message);
+    void onError(const QString &msg);
+
+protected:
+    void closeEvent(QCloseEvent *event);
+
+private:
+    QVector<int> selectedPorts() const;
+    QString portListString() const;
+    void updateRunEnabled();
+
+    Ui::MainWindow *ui;
+    CalWorker *worker;
+    QThread *workerThread;
+    QTimer *tempTimer;
+    bool vnaReady;
+    bool calReady;
+    bool tempStable;
+    int instrumentPorts;      // how many ports the instrument reports
+    bool portsInitialised;    // the checkbox default was applied from the instrument
+};
+
+#endif // MAINWINDOW_H

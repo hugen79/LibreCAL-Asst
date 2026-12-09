@@ -1,0 +1,10 @@
+Makefile
+Makefile.*
+*.o
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+object_script.*
+debug/
+release/
+deploy/

@@ -1,0 +1,23 @@
+# Python build artifacts
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# Qt / C++ build artifacts (source is kept; binaries and deploy folder are not)
+*.o
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+object_script.*
+Makefile
+Makefile.*
+debug/
+release/
+deploy/
+*.dll
+*.exe
+*.qm
+
+# keep data JSON files: they are part of the verified calibration record

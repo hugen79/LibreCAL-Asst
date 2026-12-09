@@ -1,0 +1,109 @@
+# LibreCAL 电子校准 GUI（Qt 5.5.1 / Windows XP）
+
+仿 LibreVNA 电子校准界面的独立程序：连接 E5071C 和 LibreCAL，逐点求解 12 项误差模型，
+把系数写入仪器并验证。原生 exe，可在 Windows XP 到 Windows 11 上运行。
+
+## 为什么是 Qt 5.5.1
+
+Qt 5.5.1 是最后一个提供 Windows XP 官方支持与预编译包的版本（VS2010/MinGW 4.9.2）。
+静态部署不可行时采用**文件夹部署**：exe 加同目录的 Qt DLL，无需安装、无需 Python、
+无需浏览器，双击即运行。
+
+## 构建
+
+```
+set PATH=C:\Qt\Qt5.5.1\5.5\mingw492_32\bin;C:\Qt\Qt5.5.1\Tools\mingw492_32\bin;%PATH%
+qmake librecal-gui.pro
+mingw32-make -j4
+windeployqt --no-translations release\librecal-gui.exe
+```
+
+产物在 `release\`（开发）与 `deploy\`（发布）。发布目录约 27 MB：
+
+```
+librecal-gui.exe          主程序（约 100 KB）
+Qt5Core.dll Qt5Gui.dll    Qt 运行时
+Qt5Widgets.dll Qt5Network.dll Qt5SerialPort.dll
+libgcc_s_dw2-1.dll libstdc++-6.dll libwinpthread-1.dll
+platforms\qwindows.dll    平台插件（必需）
+imageformats\*.dll        少量图标格式
+```
+
+`opengl32sw.dll`（15 MB 软件 OpenGL 回退）已移除：程序只用经典控件，不需要它。
+
+## 使用
+
+界面自上而下分三块，与 LibreVNA 的校准对话框一致：
+
+1. **连接与扫描设置** — VNA 地址、SICL-LAN 地址、LibreCAL 串口、端口组合、点数、IFBW
+2. **测量步骤** — 每个标准件的连接提示与实时状态（待测量 / 测量中 / 已测量 / 失败）
+3. **运行日志** — 逐步输出，包括实测幅度、求解结果、每对直通的最差误差
+
+点「电子校准」前确认 LibreCAL 已插在本机 USB 口（软件会在下拉框里列出 VID:PID = 1209:4122 的串口）。
+
+## 连接方式
+
+程序按 **SICL-LAN → VXI-11 → 裸 socket** 顺序自动尝试，用第一个成功的：
+
+| 方式 | 地址 | 面板要求 |
+|---|---|---|
+| SICL-LAN | `9,17`（`<服务器>,<GPIB地址>`） | 无 |
+| VXI-11 | `inst0` | 无 |
+| 裸 socket | 端口 5025 | `Telnet Server [ON]` |
+
+本机连接把 IP 填 `127.0.0.1`，远程填仪器 IP 即可——同一份程序两种用法。
+
+## VXI-11 实现要点
+
+Qt 没有 VXI-11 客户端，[vxi11.cpp](vxi11.cpp) 用 `QTcpSocket`/`QUdpSocket` 手写了最小实现。
+实机上踩到三个坑，都记录在代码注释里：
+
+1. **端口映射器只认 UDP。** 这台 E5071C 对 TCP 的 `GETPORT` 返回端口 0，必须走 UDP 才能
+   拿到真正的 VXI-11 端口（实测 49157）。
+2. **应答可能跨多个记录分片。** 读 3960 字节的频率轴时，第一片只有部分数据，
+   必须按 record marking 的 last-fragment 标志循环收完，否则长度字段会大于实际数据、
+   解析出空结果。
+3. **`Reader` 不能持有引用。** 读完 RPC 头后调用方会重新赋值源 QByteArray，
+   引用会悬空；Qt 的隐式共享让这个错误表现为"静默返回空"，很难查。改为按值持有。
+4. **`QString::arg` 的 `%1` 会顺序替换。** 读 `S21` 时写成 `"S%2%1".arg(pb).arg(pa)`
+   会得到错误结果，必须统一用 `"S%1%2"` 再按顺序传参。
+
+## LibreCAL 串口协议
+
+与 [ZeenkoVNA](../ZeenkoVNA/src/core/librecal.cpp) 的做法一致：
+
+- 打开串口后断言 DTR/RTS 并等 200 ms，否则 CDC 栈不应答
+- 命令以 CRLF 结尾，回显要跳过，`ERROR` 视为失败
+- 切换标准件给 8 秒超时（继电器动作慢），切换后等 3–3.5 秒再测
+- 系数按索引逐点读：` :COEFFicient:NUMber? <set> <name>` 取点数，
+  再 `:COEFFicient:GET? <set> <name> <i>` 逐行取（无 END 终止符）
+
+## 实测结果
+
+E5071C（固件 B.12.04，4 端口）+ LibreCAL 0.3.0，201 点 / IFBW 300 Hz：
+
+| 端口数 | 系数数组 | 最差直通误差 |
+|---|---|---|
+| 2 端口 | 12 | 0.00013 |
+| 4 端口 | 48 | 0.00063 |
+
+4 端口的六对直通逐一验证：1-2 = 0.00045、1-3 = 0.00063、1-4 = 0.00016、
+2-3 = 0.00028、2-4 = 0.00060、3-4 = 0.00033。与 Python 版（0.00037–0.0006）同级。
+
+## 命令行验证
+
+便于无人值守测试：
+
+```
+librecal-gui.exe --selftest <ip> 9,17                    # 连接与查询自检
+librecal-gui.exe --selftest <ip> 9,17 --diag             # 打印各查询返回长度
+librecal-gui.exe --selftest <ip> 9,17 --calibrate ^
+    --ports 1,2,3,4 --points 201 --ifbw 300              # 跑完整校准
+```
+
+## 已知限制
+
+- 隔离项（EX）写 0。实测泄漏 0.0002–0.005，代价可忽略。
+- 频率范围固定 300 kHz–8.5 GHz（LibreCAL FACTORY 数据的上限）。
+- 每个标准件切换后固定等待 3–3.5 秒，一轮 4 端口校准约 10 分钟；这段等待换来了
+  在实机上稳定可复现的结果。

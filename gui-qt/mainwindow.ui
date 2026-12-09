@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>940</width><height>760</height></rect></property>
+  <property name="windowTitle"><string>LibreCAL 电子校准 · E5071C</string></property>
+  <widget class="QWidget" name="centralWidget">
+   <layout class="QVBoxLayout" name="vl">
+    <item>
+     <layout class="QHBoxLayout" name="hlTop">
+      <item>
+       <widget class="QGroupBox" name="gbVna">
+        <property name="title"><string>仪器 (VNA)</string></property>
+        <layout class="QGridLayout" name="glVna">
+         <item row="0" column="0"><widget class="QLabel" name="lHost"><property name="text"><string>IP 地址</string></property></widget></item>
+         <item row="0" column="1"><widget class="QLineEdit" name="edHost"><property name="text"><string>192.168.8.241</string></property></widget></item>
+         <item row="0" column="2"><widget class="QLabel" name="lSicl"><property name="text"><string>SICL-LAN</string></property></widget></item>
+         <item row="0" column="3"><widget class="QLineEdit" name="edSicl"><property name="text"><string>9,17</string></property></widget></item>
+         <item row="1" column="0"><widget class="QLabel" name="lVxi"><property name="text"><string>VXI-11 名称</string></property></widget></item>
+         <item row="1" column="1"><widget class="QLineEdit" name="edVxi"><property name="text"><string>inst0</string></property></widget></item>
+         <item row="1" column="2"><widget class="QLabel" name="lPort"><property name="text"><string>Socket 端口</string></property></widget></item>
+         <item row="1" column="3"><widget class="QSpinBox" name="spPort"><property name="maximum"><number>65535</number></property><property name="value"><number>5025</number></property></widget></item>
+         <item row="2" column="0"><widget class="QLabel" name="lPoints"><property name="text"><string>点数</string></property></widget></item>
+         <item row="2" column="1"><widget class="QSpinBox" name="spPoints"><property name="minimum"><number>2</number></property><property name="maximum"><number>20001</number></property><property name="value"><number>201</number></property></widget></item>
+         <item row="2" column="2"><widget class="QLabel" name="lIfbw"><property name="text"><string>IFBW (Hz)</string></property></widget></item>
+         <item row="2" column="3"><widget class="QSpinBox" name="spIfbw"><property name="maximum"><number>1500000</number></property><property name="value"><number>300</number></property></widget></item>
+         <item row="3" column="0" colspan="2"><widget class="QPushButton" name="btnReadVna"><property name="text"><string>读取仪器设置</string></property></widget></item>
+         <item row="3" column="2" colspan="2"><widget class="QLabel" name="lblVnaInfo"><property name="text"><string/></property></widget></item>
+        </layout>
+       </widget>
+      </item>
+      <item>
+       <widget class="QGroupBox" name="gbCal">
+        <property name="title"><string>LibreCAL</string></property>
+        <layout class="QGridLayout" name="glCal">
+         <item row="0" column="0"><widget class="QLabel" name="lSerial"><property name="text"><string>串口</string></property></widget></item>
+         <item row="0" column="1"><widget class="QComboBox" name="cbSerial"/></item>
+         <item row="1" column="0"><widget class="QLabel" name="lCoef"><property name="text"><string>系数集</string></property></widget></item>
+         <item row="1" column="1"><widget class="QComboBox" name="cbCoefSet"><item><property name="text"><string>FACTORY</string></property></item></widget></item>
+         <item row="2" column="0" colspan="2"><widget class="QPushButton" name="btnRefresh"><property name="text"><string>刷新串口</string></property></widget></item>
+         <item row="3" column="0" colspan="2"><widget class="QLabel" name="lblCalInfo"><property name="text"><string/></property></widget></item>
+        </layout>
+       </widget>
+      </item>
+     </layout>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="gbPorts">
+      <property name="title"><string>校准端口（可多选；只选一个则执行单端口校准）</string></property>
+      <layout class="QHBoxLayout" name="hlPorts">
+       <item><widget class="QCheckBox" name="chkPort1"><property name="text"><string>端口 1</string></property></widget></item>
+       <item><widget class="QCheckBox" name="chkPort2"><property name="text"><string>端口 2</string></property></widget></item>
+       <item><widget class="QCheckBox" name="chkPort3"><property name="text"><string>端口 3</string></property></widget></item>
+       <item><widget class="QCheckBox" name="chkPort4"><property name="text"><string>端口 4</string></property></widget></item>
+       <item><spacer name="hsPorts"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>40</width><height>20</height></size></property></spacer></item>
+       <item><widget class="QLabel" name="lblPortMode"><property name="text"><string/></property></widget></item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <layout class="QHBoxLayout" name="hlBtn">
+      <item><widget class="QLabel" name="lblTemp"><property name="text"><string>LibreCAL 温度</string></property></widget></item>
+      <item><widget class="QCheckBox" name="chkAllowUnstable"><property name="text"><string>温度未稳定也允许校准</string></property></widget></item>
+      <item><spacer name="hsBtn"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>20</width><height>20</height></size></property></spacer></item>
+      <item><widget class="QPushButton" name="btnRun"><property name="text"><string>电子校准 (Electronic Calibration)</string></property></widget></item>
+      <item><widget class="QPushButton" name="btnStop"><property name="text"><string>停止</string></property><property name="enabled"><bool>false</bool></property></widget></item>
+      <item><spacer name="hs"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>40</width><height>20</height></size></property></spacer></item>
+      <item><widget class="QLabel" name="lblResult"><property name="text"><string/></property></widget></item>
+     </layout>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="gbSteps">
+      <property name="title"><string>测量步骤</string></property>
+      <layout class="QVBoxLayout" name="vlSteps">
+       <item><widget class="QTableWidget" name="twSteps"/></item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="gbLog">
+      <property name="title"><string>运行日志</string></property>
+      <layout class="QVBoxLayout" name="vlLog">
+       <item><widget class="QTextEdit" name="teLog"><property name="readOnly"><bool>true</bool></property></widget></item>
+      </layout>
+     </widget>
+    </item>
+   </layout>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

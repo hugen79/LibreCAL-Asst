@@ -1,0 +1,135 @@
+# Librecal-ENA
+
+Per-point VNA calibration driven by a LibreCAL electronic calibration module. The VNA's error terms are solved
+at **every sweep point** against the LibreCAL's own measured standards, then written into the instrument's
+coefficient arrays so the VNA applies the correction itself.
+
+No cal-kit model, no polynomial fit, no fit residual: the reference is the LibreCAL's measured data.
+
+## What is in here
+
+Only what was exercised on real hardware. The bench setup and every measured number are in
+[docs/verified.md](docs/verified.md); the instrument notes are in [docs/e5071c.md](docs/e5071c.md).
+
+Support for other VNAs (E5062A, E8358A) was studied but not implemented — see
+[docs/instruments.md](docs/instruments.md).
+
+The CETC41 AV3629A is driven by [librecal_ena/av3629a](librecal_ena/av3629a) and can be measured, but it
+cannot take a LibreCAL calibration inside the instrument: its correction engine ignores the reverse
+transmission tracking term, so S12 cannot be corrected at all. Why not, with the measurements behind it, is in
+[docs/av3629a-why-no-librecal.md](docs/av3629a-why-no-librecal.md); the instrument notes are in
+[docs/av3629a.md](docs/av3629a.md).
+
+| Module | Purpose |
+|---|---|
+| `librecal_ena/solvers.py` | per-point error models: one-port 3-term, and `EL/ET/EX` per pair; `solve_ports()` handles any 2-, 3- or 4-port subset |
+| `librecal_ena/mathx.py` | 3x3 complex solve, coefficient interpolation |
+| `librecal_ena/calibration.py` | the measured-solve-write-confirm-verify cycle |
+| `librecal_ena/librecal.py` | LibreCAL serial protocol |
+| `librecal_ena/scpi.py` | SCPI transports: VXI-11 (pyvisa), SICL-LAN gateway, and the raw socket on port 5025 |
+| `librecal_ena/e5071c/instrument.py` | E5071C control: sweep, trace/data reads, coefficient write and readback |
+| `librecal_ena/e5071c/cli.py` | `info` / `calibrate` / `verify` commands |
+| `librecal_ena/av3629a/` | CETC41 AV3629A control over its SCPI socket (port 1024) |
+
+## Verified accuracy
+
+Mean through error `|corrected − FACTORY|`, after writing the coefficients and reading them back:
+
+| Ports | Method | Term arrays | Mean error |
+|---|---|---|---|
+| 2 ports (all six combinations) | `SOLT2` | 12 | 0.00037 – 0.00045 |
+| 3 ports (all four combinations) | `SOLT3` | 27 | 0.00046 – 0.00052 |
+| 4 ports | `SOLT4` | 48 | 0.00011 |
+
+Across sweep settings from 201 to 1601 points and IF bandwidths from 30 Hz to 1.5 MHz. Narrow IFBW is the most
+accurate (300 Hz reaches ~0.00004); the widest 1.5 MHz keeps a low mean but has single-point outliers because
+the standards get noisy.
+
+## Install
+
+```
+pip install pyvisa pyvisa-py pyserial
+```
+
+## Use
+
+```bash
+# identify both instruments
+python -m librecal_ena.e5071c.cli info
+
+# full 4-port calibration, caching the LibreCAL FACTORY coefficients for later runs
+python -m librecal_ena.e5071c.cli calibrate --ports 1,2,3,4 --points 201 --ifbw 300 \
+    --cache data/factory-cache.json --out data/cal.json
+
+# any subset, reusing the cache
+python -m librecal_ena.e5071c.cli calibrate --ports 2,4 --points 201 --ifbw 300 \
+    --coefficients data/factory-cache.json --out data/cal-p24.json
+
+# re-apply a saved calibration and check it
+python -m librecal_ena.e5071c.cli verify --result data/cal.json
+```
+
+Defaults: `--librecal COM5`. The VNA address is installation-specific — pass one of
+
+- `--resource TCPIP0::<vna-ip>::inst0::INSTR` — VXI-11, no panel setting needed
+- `--resource sicl://<vna-ip>:9,17` — SICL-LAN gateway (device name `<server>,<gpib>`)
+- `--resource socket://<vna-ip>:5025` — raw socket, needs `Telnet Server [ON]`
+
+or set `LIBRECAL_ENA_RESOURCE`. All three were verified to give the same calibration accuracy; see
+[docs/sicl-lan-e5071c.md](docs/sicl-lan-e5071c.md) for how the SICL-LAN device name was determined.
+
+From Python:
+
+```python
+from librecal_ena.calibration import calibrate
+from librecal_ena.e5071c import E5071C
+from librecal_ena.librecal import LibreCAL
+
+vna = E5071C('TCPIP0::<vna-ip>::inst0::INSTR')     # or 'sicl://<ip>:9,17' / 'socket://<ip>:5025'
+cal = LibreCAL.open('COM5')
+res = calibrate(vna, cal, coefficient_source, ports=(1, 2, 3, 4), points=201, ifbw=300)
+vna.close(); cal.close()
+print(res.message, res.readback_mismatches)
+```
+
+`coefficient_source(name)` returns the LibreCAL's `[(f_Hz, [S...])]` rows for a standard such as `P1_OPEN` or
+`P12_THROUGH`; `cli._coefficient_source(path)` builds one from a cached JSON file.
+
+## How the cycle works, and why each step is there
+
+1. **Fix the sweep first.** Coefficient arrays are locked to the point count, so the sweep is set before
+   measuring and never changed afterwards.
+2. **Correction off for raw reads.** The data query answers with the selected trace, corrected or not.
+3. **Wait out the LibreCAL relay.** After switching a standard the reflection is checked against the expected
+   range for OPEN / SHORT / LOAD; a relay that has not moved reads like the previous standard and would
+   otherwise be captured silently.
+4. **Solve per point**, then check the terms reproduce their own standards (expected ~1e-16).
+5. **Write, save, and switch correction on.** All required terms for the declared method must be written or the
+   instrument rejects the SAVE.
+6. **Read the coefficients back.** A mismatch means the instrument ignored or truncated a write; the run is
+   aborted rather than verified against a wrong calibration.
+7. **Verify against the through**, which exercises both reflections and both transmission directions of a pair.
+
+## Tests
+
+```
+python -m unittest discover -s tests -t .
+```
+
+The tests build a synthetic error box, solve it from synthetic standards, and confirm a DUT read through the
+box comes back unchanged. They need no hardware.
+
+## Limitations
+
+- Only the E5071C and LibreCAL protocols that were actually run are implemented; other VNAs are not
+  supported. The E8358A would need a separate driver (different command family), and the E5062A has no
+  documented way to load error terms at all — see [docs/instruments.md](docs/instruments.md).
+- The AV3629A can be driven and measured, but a LibreCAL calibration cannot be loaded into it: the engine
+  ignores the reverse transmission tracking term, so S12 is never right. Use `correct_software()` there — see
+  [docs/av3629a-why-no-librecal.md](docs/av3629a-why-no-librecal.md).
+- The E5071C's raw socket (port 5025) is only open when `Telnet Server [ON]` is set on the instrument. VXI-11
+  needs no panel setting and is the default; both were verified to give the same calibration accuracy.
+- Isolation is written as 0. Measured leakage on this setup is 0.0002–0.005, so this costs almost nothing;
+  pass `isolation=` to `solve_ports` if a setup needs it.
+- 1.5 MHz IFBW is fast but produces single-point outliers up to 0.29. Prefer 300 Hz or 70 kHz for measurements
+  that must be accurate point by point.

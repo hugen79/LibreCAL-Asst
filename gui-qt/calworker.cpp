@@ -1,0 +1,339 @@
+// Calibration workflow: measure O/S/L + THRU raw, read LibreCAL FACTORY truth, solve the 12-term
+// model per point, write the coefficient arrays, then verify against the through.
+#include "calworker.h"
+#include "scpi.h"
+#include "serialcal.h"
+#include "solver.h"
+
+#include <QThread>
+#include <cmath>
+#include <map>
+#include <string>
+
+CalWorker::CalWorker(const Config &cfg, QObject *parent)
+    : QObject(parent), cfg(cfg), stopped(false)
+{
+}
+
+void CalWorker::stop() { stopped = true; }
+
+bool CalWorker::checkStop()
+{
+    if (stopped) { emit log("Calibration stopped by user."); emit finished(false, "stopped"); }
+    return stopped;
+}
+
+static std::vector<int> parsePorts(const QString &s)
+{
+    std::vector<int> out;
+    foreach (const QString &p, s.split(',', QString::SkipEmptyParts)) {
+        bool ok = false;
+        int v = p.trimmed().toInt(&ok);
+        if (ok && v >= 1 && v <= 4) out.push_back(v);
+    }
+    return out;
+}
+
+static std::vector<Complex> toComplex(const QString &txt)
+{
+    std::vector<Complex> out;
+    QStringList xs = txt.split(',', QString::SkipEmptyParts);
+    for (int i = 0; i + 1 < xs.size(); i += 2)
+        out.push_back(Complex(xs.at(i).toDouble(), xs.at(i + 1).toDouble()));
+    return out;
+}
+
+void CalWorker::run()
+{
+    emit log("Starting electronic calibration ...");
+    if (checkStop()) return;
+
+    // ---------- connect ----------
+    Scpi scpi;
+    if (!scpi.connectAuto(cfg.host, cfg.siclDevice, cfg.vxiDevice, cfg.port, 15000)) {
+        emit error("cannot connect to VNA");
+        emit finished(false, "VNA connection failed");
+        return;
+    }
+    emit log(QString("VNA via %1").arg(scpi.modeName()));
+    emit log(QString("VNA: %1").arg(scpi.query("*IDN?")));
+    if (checkStop()) return;
+
+    SerialCal cal;
+    if (!cal.open(cfg.serialPort)) {
+        emit error("cannot open LibreCAL on " + cfg.serialPort);
+        emit finished(false, "LibreCAL open failed");
+        return;
+    }
+    emit log(QString("LibreCAL: %1").arg(cal.identify()));
+    if (checkStop()) return;
+
+    // ---------- sweep setup ----------
+    scpi.write(QString(":SENS:FREQ:STAR %1").arg(cfg.startHz));
+    scpi.write(QString(":SENS:FREQ:STOP %1").arg(cfg.stopHz));
+    scpi.write(QString(":SENS:SWE:POIN %1").arg(cfg.points));
+    if (cfg.ifbw) scpi.write(QString(":SENS:BAND:RES %1").arg(cfg.ifbw));
+    scpi.write(":SENS:CORR:STAT 0");
+    scpi.write(":TRIG:SOUR MAN");
+    scpi.write(":INIT:CONT 1");
+    QThread::msleep(500);
+
+    const int actualPoints = scpi.query(":SENS:SWE:POIN?").toInt();
+    const double sweepS = scpi.query(":SENS:SWE:TIME?").toDouble();
+    emit log(QString("sweep: %1 points, IFBW %2 Hz, %3 s/sweep")
+             .arg(actualPoints).arg(scpi.query(":SENS:BAND:RES?").toInt()).arg(sweepS, 0, 'f', 3));
+    if (actualPoints != cfg.points) {
+        emit error(QString("instrument has %1 points, asked for %2").arg(actualPoints).arg(cfg.points));
+        emit finished(false, "point count mismatch");
+        return;
+    }
+
+    // ---------- frequency axis ----------
+    std::vector<double> freqs;
+    {
+        QString txt = scpi.query(":CALC:DATA:XAXIS?");
+        QStringList xs = txt.split(',', QString::SkipEmptyParts);
+        for (int i = 0; i < xs.size(); i++) freqs.push_back(xs.at(i).toDouble());
+    }
+    if ((int)freqs.size() != cfg.points) {
+        emit error(QString("axis has %1 points").arg(freqs.size()));
+        emit finished(false, "bad frequency axis");
+        return;
+    }
+
+    const std::vector<int> ports = parsePorts(cfg.ports);
+    if (ports.empty()) { emit error("no port selected"); emit finished(false, "bad ports"); return; }
+    const bool singlePort = (ports.size() == 1);
+    if (singlePort)
+        emit log(QString("single-port calibration on port %1 (no through needed)").arg(ports[0]));
+
+    auto readParam = [&](const QString &sp) -> std::vector<Complex> {
+        scpi.write(QString(":CALC:PAR1:DEF %1").arg(sp));
+        scpi.write("TRIG:SING");
+        scpi.query("*OPC?");
+        QThread::msleep(120);
+        return toComplex(scpi.query(QString(":SENS:DATA:CORR? %1").arg(sp)));
+    };
+
+    int step = 0;
+    std::map<std::string, std::vector<Complex> > raw;
+    std::map<std::pair<int,int>, std::vector<Complex> > thruTruth;
+    PortTerms terms;
+    terms.ports = ports;
+    terms.freqs = freqs;
+
+    const QStringList refl = QStringList() << "OPEN" << "SHORT" << "LOAD";
+
+    // ---------- reflection standards ----------
+    for (size_t pi = 0; pi < ports.size(); pi++) {
+        const int port = ports[pi];
+        std::vector<Complex> meas[3];
+        for (int si = 0; si < 3; si++) {
+            if (checkStop()) return;
+            emit stepStart(step);
+            emit log(QString("  P%1 %2 ...").arg(port).arg(refl[si]));
+            for (int q = 1; q <= 4; q++) if (q != port) cal.setPort(q, "NONE");
+            cal.setPort(port, refl[si]);
+            // The relay settles quickly when the switch is cold, but a standard that follows another
+            // on the same port can read like its predecessor for a moment. Confirm the reported
+            // state, then wait only as long as needed.
+            QThread::msleep(600);
+            meas[si] = readParam(QString("S%1%1").arg(port));
+            for (int retry = 0; retry < 6; retry++) {
+                const double mag = std::abs(meas[si].front());
+                bool plausible = true;
+                if (refl[si] == "OPEN")  plausible = mag > 0.85;
+                else if (refl[si] == "SHORT") plausible = mag > 0.55;
+                else plausible = mag < 0.35;
+                if (plausible) break;
+                emit log(QString("    |S|=%1 does not look like %2, retry %3")
+                         .arg(mag, 0, 'f', 4).arg(refl[si]).arg(retry + 1));
+                QThread::msleep(1500);
+                meas[si] = readParam(QString("S%1%1").arg(port));
+            }
+            if ((int)meas[si].size() != cfg.points) {
+                emit error(QString("P%1 %2: got %3 points").arg(port).arg(refl[si]).arg(meas[si].size()));
+                emit finished(false, "short trace");
+                return;
+            }
+            emit log(QString("    |S| = %1").arg(std::abs(meas[si].front()), 0, 'f', 4));
+            emit stepDone(step++, true);
+        }
+        // truth for this port
+        CoeffTable tOpen  = cal.coefficients(cfg.coefficientSet, SerialCal::coefficientName("OPEN", port, 0));
+        CoeffTable tShort = cal.coefficients(cfg.coefficientSet, SerialCal::coefficientName("SHORT", port, 0));
+        CoeffTable tLoad  = cal.coefficients(cfg.coefficientSet, SerialCal::coefficientName("LOAD", port, 0));
+        if (tOpen.isEmpty() || tShort.isEmpty() || tLoad.isEmpty()) {
+            emit error(QString("cannot read FACTORY coefficients for port %1").arg(port));
+            emit finished(false, "coefficient read failed");
+            return;
+        }
+        std::vector<Complex> ed, es, er;
+        if (!solveOnePort(meas[0], meas[1], meas[2],
+                          interpCoeff(tOpen, freqs), interpCoeff(tShort, freqs), interpCoeff(tLoad, freqs),
+                          ed, es, er)) {
+            emit error(QString("port %1: solve failed").arg(port));
+            emit finished(false, "solve failed");
+            return;
+        }
+        terms.ed[port] = ed; terms.es[port] = es; terms.er[port] = er;
+        emit log(QString("  P%1 solved: ED=%2 ES=%3 ER=%4").arg(port)
+                 .arg(ed.front().real(), 0, 'f', 4).arg(es.front().real(), 0, 'f', 4)
+                 .arg(er.front().real(), 0, 'f', 4));
+    }
+
+    // ---------- through pairs ----------
+    for (size_t a = 0; a < ports.size(); a++) {
+        for (size_t b = a + 1; b < ports.size(); b++) {
+            if (checkStop()) return;
+            const int pa = ports[a], pb = ports[b];
+            emit stepStart(step);
+            emit log(QString("  THRU %1-%2 ...").arg(pa).arg(pb));
+            for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
+            cal.setPort(pa, "THROUGH", pb);
+            QThread::msleep(800);
+
+            std::vector<Complex> m11 = readParam(QString("S%1%1").arg(pa));
+            std::vector<Complex> m21 = readParam(QString("S%1%2").arg(pb).arg(pa));   // S<pb><pa>
+            std::vector<Complex> m12 = readParam(QString("S%1%2").arg(pa).arg(pb));   // S<pa><pb>
+            std::vector<Complex> m22 = readParam(QString("S%1%1").arg(pb));
+
+            const size_t want = (size_t)cfg.points;
+            if (m11.size() != want || m21.size() != want || m12.size() != want || m22.size() != want) {
+                emit error(QString("THRU %1-%2: trace sizes %3/%4/%5/%6, expected %7")
+                           .arg(pa).arg(pb).arg(m11.size()).arg(m21.size())
+                           .arg(m12.size()).arg(m22.size()).arg(want));
+                emit finished(false, "through trace incomplete");
+                return;
+            }
+
+            CoeffTable tThru = cal.coefficients(cfg.coefficientSet,
+                                                SerialCal::coefficientName("THROUGH", pa, pb));
+            if (tThru.isEmpty()) {
+                emit error(QString("cannot read THROUGH %1-%2").arg(pa).arg(pb));
+                emit finished(false, "coefficient read failed");
+                return;
+            }
+            std::vector<Complex> s11 = interpCoeff(tThru, freqs, 0);
+            std::vector<Complex> s21 = interpCoeff(tThru, freqs, 1);
+            std::vector<Complex> s12 = interpCoeff(tThru, freqs, 2);
+            std::vector<Complex> s22 = interpCoeff(tThru, freqs, 3);
+            if (s21.empty() || std::abs(s21.front()) < 1e-9) {
+                // a one-port table only carries s11
+                s21.assign(freqs.size(), Complex(1, 0));
+                s12.assign(freqs.size(), Complex(1, 0));
+                s22.assign(freqs.size(), Complex(0, 0));
+            }
+            if (s11.size() != want) s11.assign(want, Complex(0, 0));
+            if (s21.size() != want) s21.assign(want, Complex(1, 0));
+            if (s12.size() != want) s12.assign(want, Complex(1, 0));
+            if (s22.size() != want) s22.assign(want, Complex(0, 0));
+            thruTruth[std::make_pair(pa, pb)] = s21;      // keep for the verification pass
+
+            // direction pa -> pb
+            std::vector<Complex> el_ba, et_ba, el_ab, et_ab;
+            if (!solveLoadMatch(m11, terms.ed[pa], terms.es[pa], terms.er[pa], s11, s21, s12, s22, el_ba) ||
+                !solveLoadMatch(m22, terms.ed[pb], terms.es[pb], terms.er[pb], s22, s12, s21, s11, el_ab) ||
+                !solveTransTracking(m21, s11, s21, s12, s22, terms.es[pa], el_ba, et_ba) ||
+                !solveTransTracking(m12, s22, s12, s21, s11, terms.es[pb], el_ab, et_ab)) {
+                emit error(QString("THRU %1-%2: solve failed").arg(pa).arg(pb));
+                emit finished(false, "through solve failed");
+                return;
+            }
+            terms.el[pb][pa] = el_ba; terms.et[pb][pa] = et_ba;
+            terms.el[pa][pb] = el_ab; terms.et[pa][pb] = et_ab;
+            terms.ex[pb][pa] = std::vector<Complex>(freqs.size(), Complex(0, 0));
+            terms.ex[pa][pb] = std::vector<Complex>(freqs.size(), Complex(0, 0));
+
+            emit log(QString("    ET %1->%2 = %3").arg(pa).arg(pb)
+                     .arg(et_ba.empty() ? 0.0 : et_ba.front().real(), 0, 'f', 4));
+            emit stepDone(step++, true);
+        }
+    }
+
+    if (checkStop()) return;
+
+    // ---------- write coefficients ----------
+    emit log("writing coefficients ...");
+    scpi.write(":SENS:CORR:STAT 0");
+    scpi.write(QString(":SENS1:CORR:COEF:METH:SOLT%1 %2")
+               .arg(ports.size()).arg(cfg.ports));
+    QThread::msleep(200);
+
+    int arrays = 0;
+    for (size_t i = 0; i < ports.size(); i++) {
+        const int p = ports[i];
+        scpi.write(coefficientCommand("ED", p, p, terms.ed[p]));
+        scpi.write(coefficientCommand("ES", p, p, terms.es[p]));
+        scpi.write(coefficientCommand("ER", p, p, terms.er[p]));
+        arrays += 3;
+    }
+    for (size_t i = 0; i < ports.size(); i++) {
+        for (size_t j = 0; j < ports.size(); j++) {
+            if (i == j) continue;
+            const int r = ports[i], s = ports[j];
+            scpi.write(coefficientCommand("EL", r, s, terms.el[r][s]));
+            scpi.write(coefficientCommand("ET", r, s, terms.et[r][s]));
+            scpi.write(coefficientCommand("EX", r, s, terms.ex[r][s]));
+            arrays += 3;
+        }
+    }
+    scpi.write(":SENS1:CORR:COEF:SAVE");
+    QThread::msleep(800);
+    scpi.query("*OPC?");
+    scpi.write(":SENS:CORR:STAT 1");
+    emit log(QString("  %1 coefficient arrays written").arg(arrays));
+
+    // ---------- verify ----------
+    // The through truth was already read while measuring; reuse it instead of reading the
+    // LibreCAL again for every pair.
+    emit log("verifying ...");
+    double worst = 0.0;
+
+    if (singlePort) {
+        // No through exists for one port: re-measure each reflection standard with correction on
+        // and compare against its FACTORY value.
+        const int p = ports[0];
+        for (int si = 0; si < 3; si++) {
+            if (checkStop()) return;
+            for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
+            cal.setPort(p, refl[si]);
+            QThread::msleep(800);
+            CoeffTable t = cal.coefficients(cfg.coefficientSet,
+                                            SerialCal::coefficientName(refl[si], p, 0));
+            std::vector<Complex> want = interpCoeff(t, freqs, 0);
+            std::vector<Complex> got = readParam(QString("S%1%1").arg(p));
+            double localWorst = 0.0;
+            for (size_t i = 0; i < got.size() && i < want.size(); i++)
+                localWorst = std::max(localWorst, std::abs(got[i] - want[i]));
+            worst = std::max(worst, localWorst);
+            emit log(QString("  P%1 %2 worst |dS11| = %3").arg(p).arg(refl[si]).arg(localWorst, 0, 'f', 5));
+        }
+    } else {
+        for (size_t a = 0; a < ports.size(); a++) {
+            for (size_t b = a + 1; b < ports.size(); b++) {
+                if (checkStop()) return;
+                const int pa = ports[a], pb = ports[b];
+                for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
+                cal.setPort(pa, "THROUGH", pb);
+                QThread::msleep(800);
+                std::vector<Complex> want = thruTruth[std::make_pair(pa, pb)];
+                if (want.empty()) want = std::vector<Complex>(freqs.size(), Complex(1, 0));
+                std::vector<Complex> got = readParam(QString("S%1%2").arg(pb).arg(pa));   // S<pb><pa>
+                double localWorst = 0.0;
+                for (size_t i = 0; i < got.size() && i < want.size(); i++)
+                    localWorst = std::max(localWorst, std::abs(got[i] - want[i]));
+                worst = std::max(worst, localWorst);
+                emit log(QString("  THRU %1-%2 worst |dS21| = %3").arg(pa).arg(pb).arg(localWorst, 0, 'f', 5));
+            }
+        }
+    }
+
+    cal.release();
+    cal.close();
+    scpi.write(":SENS:CORR:STAT 1");
+    scpi.close();
+
+    emit finished(true, QString("%1-port calibration over %2 points, worst error %3")
+                         .arg(ports.size()).arg(cfg.points).arg(worst, 0, 'f', 5));
+}
