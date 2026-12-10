@@ -10,6 +10,66 @@
 #include <map>
 #include <string>
 
+// Instrument settings changed by a calibration. Captured before the run and restored afterwards so
+// the analyzer is left sweeping exactly as the operator had it.
+struct SavedInstrumentState {
+    QString startHz, stopHz, points, ifbw;
+    QString correction, triggerSource, continuous;
+    bool valid = false;
+};
+
+static SavedInstrumentState saveInstrumentState(Scpi &scpi)
+{
+    SavedInstrumentState s;
+    s.startHz = scpi.query(":SENS:FREQ:STAR?");
+    s.stopHz = scpi.query(":SENS:FREQ:STOP?");
+    s.points = scpi.query(":SENS:SWE:POIN?");
+    s.ifbw = scpi.query(":SENS:BAND:RES?");
+    s.correction = scpi.query(":SENS1:CORR:STAT?");
+    s.triggerSource = scpi.query(":TRIG:SOUR?");
+    s.continuous = scpi.query(":INIT:CONT?");
+    s.valid = true;
+    return s;
+}
+
+static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bool restoreCorrection)
+{
+    if (!s.valid) return;
+    // Write back only values that actually changed: e.g. the point count is never touched by the
+    // calibration, so a blind write here would be an unnecessary change (and could invalidate the
+    // just-written coefficients by forcing re-interpolation).
+    // `query` and `write` need different strings: strip the trailing '?' for the command.
+    auto restore = [&](const QString &query, const QString &saved) {
+        if (saved.isEmpty()) return;
+        const QString now = scpi.query(query).trimmed();
+        if (now == saved.trimmed()) return;              // unchanged: do not touch the instrument
+        QString cmd = query;
+        if (cmd.endsWith('?')) cmd.chop(1);
+        scpi.write(QString("%1 %2").arg(cmd).arg(saved));
+    };
+    restore(":SENS:FREQ:STAR?", s.startHz);
+    restore(":SENS:FREQ:STOP?", s.stopHz);
+    restore(":SENS:SWE:POIN?", s.points);
+    restore(":SENS:BAND:RES?", s.ifbw);
+    restore(":INIT:CONT?", s.continuous);
+    restore(":TRIG:SOUR?", s.triggerSource);
+    if (restoreCorrection && !s.correction.isEmpty()) {
+        const QString now = scpi.query(":SENS1:CORR:STAT?").trimmed();
+        if (now != s.correction.trimmed())
+            scpi.write(QString(":SENS:CORR:STAT %1").arg(s.correction));
+    }
+}
+
+// On every exit path, restore the instrument's sweep state and close the link. `completed` is
+// set only after a successful calibration: in that case the correction stays on.
+struct StateGuard {
+    Scpi &scpi;
+    const SavedInstrumentState &saved;
+    bool completed;
+    StateGuard(Scpi &s, const SavedInstrumentState &v) : scpi(s), saved(v), completed(false) {}
+    ~StateGuard() { restoreInstrumentState(scpi, saved, !completed); scpi.close(); }
+};
+
 CalWorker::CalWorker(const Config &cfg, QObject *parent)
     : QObject(parent), cfg(cfg), stopped(false)
 {
@@ -59,6 +119,10 @@ void CalWorker::run()
     emit log(QString("VNA: %1").arg(scpi.query("*IDN?")));
     if (checkStop()) return;
 
+    // Capture the analyzer's sweep state now, before any of it is changed.
+    const SavedInstrumentState originalState = saveInstrumentState(scpi);
+    StateGuard stateGuard(scpi, originalState);
+
     SerialCal cal;
     if (!cal.open(cfg.serialPort)) {
         emit error("cannot open LibreCAL on " + cfg.serialPort);
@@ -68,38 +132,46 @@ void CalWorker::run()
     emit log(QString("LibreCAL: %1").arg(cal.identify()));
     if (checkStop()) return;
 
-    // ---------- sweep setup ----------
-    scpi.write(QString(":SENS:FREQ:STAR %1").arg(cfg.startHz));
-    scpi.write(QString(":SENS:FREQ:STOP %1").arg(cfg.stopHz));
-    scpi.write(QString(":SENS:SWE:POIN %1").arg(cfg.points));
-    if (cfg.ifbw) scpi.write(QString(":SENS:BAND:RES %1").arg(cfg.ifbw));
+    // ---------- sweep: use the instrument's current settings ----------
+    // The point count and frequency range are NEVER written here. Coefficient arrays are locked to
+    // the sweep, and changing the point count afterwards would make the instrument interpolate them.
+    // Everything below reads the current values and uses them as-is.
+    const int actualPoints = scpi.query(":SENS:SWE:POIN?").toInt();
+    const double sweepS = scpi.query(":SENS:SWE:TIME?").toDouble();
+    const int actualIfbw = scpi.query(":SENS:BAND:RES?").toInt();
+    const QString actualStart = scpi.query(":SENS:FREQ:STAR?");
+    const QString actualStop = scpi.query(":SENS:FREQ:STOP?");
+    emit log(QString("using instrument sweep: %1 points, %2 MHz - %3 MHz, IFBW %4 Hz, %5 s/sweep")
+             .arg(actualPoints)
+             .arg(actualStart.toDouble() / 1e6, 0, 'f', 3)
+             .arg(actualStop.toDouble() / 1e6, 0, 'f', 3)
+             .arg(actualIfbw).arg(sweepS, 0, 'f', 3));
+    if (actualPoints < 2) {
+        emit error(QString("instrument reports %1 sweep points").arg(actualPoints));
+        emit finished(false, "bad point count");
+        return;
+    }
+    // Only the settings needed for raw measurement are changed; StateGuard restores them all.
     scpi.write(":SENS:CORR:STAT 0");
     scpi.write(":TRIG:SOUR MAN");
     scpi.write(":INIT:CONT 1");
-    QThread::msleep(500);
-
-    const int actualPoints = scpi.query(":SENS:SWE:POIN?").toInt();
-    const double sweepS = scpi.query(":SENS:SWE:TIME?").toDouble();
-    emit log(QString("sweep: %1 points, IFBW %2 Hz, %3 s/sweep")
-             .arg(actualPoints).arg(scpi.query(":SENS:BAND:RES?").toInt()).arg(sweepS, 0, 'f', 3));
-    if (actualPoints != cfg.points) {
-        emit error(QString("instrument has %1 points, asked for %2").arg(actualPoints).arg(cfg.points));
-        emit finished(false, "point count mismatch");
-        return;
-    }
+    QThread::msleep(300);
 
     // ---------- frequency axis ----------
+    // The grid comes from the instrument itself; no assumed linear spacing.
     std::vector<double> freqs;
     {
         QString txt = scpi.query(":CALC:DATA:XAXIS?");
         QStringList xs = txt.split(',', QString::SkipEmptyParts);
         for (int i = 0; i < xs.size(); i++) freqs.push_back(xs.at(i).toDouble());
     }
-    if ((int)freqs.size() != cfg.points) {
-        emit error(QString("axis has %1 points").arg(freqs.size()));
+    if ((int)freqs.size() != actualPoints) {
+        emit error(QString("axis has %1 points, sweep has %2").arg(freqs.size()).arg(actualPoints));
         emit finished(false, "bad frequency axis");
         return;
     }
+    // The effective point count for this run is what the instrument actually has.
+    const int cfgPoints = actualPoints;
 
     const std::vector<int> ports = parsePorts(cfg.ports);
     if (ports.empty()) { emit error("no port selected"); emit finished(false, "bad ports"); return; }
@@ -151,7 +223,7 @@ void CalWorker::run()
                 QThread::msleep(1500);
                 meas[si] = readParam(QString("S%1%1").arg(port));
             }
-            if ((int)meas[si].size() != cfg.points) {
+            if ((int)meas[si].size() != cfgPoints) {
                 emit error(QString("P%1 %2: got %3 points").arg(port).arg(refl[si]).arg(meas[si].size()));
                 emit finished(false, "short trace");
                 return;
@@ -198,7 +270,7 @@ void CalWorker::run()
             std::vector<Complex> m12 = readParam(QString("S%1%2").arg(pa).arg(pb));   // S<pa><pb>
             std::vector<Complex> m22 = readParam(QString("S%1%1").arg(pb));
 
-            const size_t want = (size_t)cfg.points;
+            const size_t want = (size_t)cfgPoints;
             if (m11.size() != want || m21.size() != want || m12.size() != want || m22.size() != want) {
                 emit error(QString("THRU %1-%2: trace sizes %3/%4/%5/%6, expected %7")
                            .arg(pa).arg(pb).arg(m11.size()).arg(m21.size())
@@ -331,9 +403,9 @@ void CalWorker::run()
 
     cal.release();
     cal.close();
-    scpi.write(":SENS:CORR:STAT 1");
-    scpi.close();
+    // Leave correction on with the fresh coefficients; StateGuard keeps it that way on success.
+    stateGuard.completed = true;
 
     emit finished(true, QString("%1-port calibration over %2 points, worst error %3")
-                         .arg(ports.size()).arg(cfg.points).arg(worst, 0, 'f', 5));
+                         .arg(ports.size()).arg(cfgPoints).arg(worst, 0, 'f', 5));
 }

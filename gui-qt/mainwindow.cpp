@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QTableWidgetItem>
 #include <QCheckBox>
+#include <QAbstractSpinBox>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
@@ -174,6 +175,14 @@ void MainWindow::readInstrumentSettings()
     vnaReady = true;
     if (points > 0) ui->spPoints->setValue(points);
     if (ifbw > 0) ui->spIfbw->setValue(ifbw);
+    // The sweep belongs to the instrument: point count and IFBW are display-only. The calibration
+    // uses them as-is so the coefficient arrays stay point-for-point and are never interpolated.
+    ui->spPoints->setReadOnly(true);
+    ui->spIfbw->setReadOnly(true);
+    ui->spPoints->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    ui->spIfbw->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    ui->spPoints->setToolTip("仪器当前点数（只读）；校准不会修改仪器扫描设置");
+    ui->spIfbw->setToolTip("仪器当前 IFBW（只读）；校准不会修改仪器扫描设置");
 
     QString model = idn.split(',').value(1);
     ui->lblVnaInfo->setText(QString("%1 · %2 端口 · %3")
