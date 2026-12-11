@@ -447,9 +447,15 @@ void CalWorker::run()
     cal.close();
 
     // Putting the port display back must never discard part of the calibration that was just made.
-    // Narrowing the declared type would drop the ports that were calibrated but were not declared
-    // before, so it is only safe when the original declaration already covered exactly the ports
-    // this run calibrated. Any other case keeps the full new declaration and logs why.
+    //
+    // Measured on the hardware: re-declaring a NARROWER calibration type does not merely stop
+    // applying the extra ports, it clears their coefficient arrays. Narrowing a SOLT2 declaration
+    // to SOLT1 leaves the type at NONE and the port-2 arrays unreadable; declaring SOLT2 again
+    // afterwards only produces unit-valued arrays, so the calibrated data is gone for good.
+    //
+    // The declaration is therefore only re-sent when it names exactly the ports this run
+    // calibrated, which makes it a no-op with respect to the coefficients. Any other combination
+    // keeps the new declaration and logs why.
     if (!originalState.calTypePorts.empty()
         && originalState.calTypePorts.size() == ports.size()) {
         bool same = true;
