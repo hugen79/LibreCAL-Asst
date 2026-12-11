@@ -19,6 +19,11 @@ public:
     void close();
     QString command(const QString &cmd, int timeoutMs = 4000);
     void setPort(int p, const QString &standard, int dest = 0);
+    // Current standard on a port: OPEN / SHORT / LOAD / NONE, or "THROUGH <n>".
+    QString getPort(int p);
+    // Snapshot of all four port states, and putting them back.
+    QStringList portStates();
+    void restorePortStates(const QStringList &states);
     QString identify();
     void release();
     // Temperature in degrees Celsius, or -1 when the module does not answer.

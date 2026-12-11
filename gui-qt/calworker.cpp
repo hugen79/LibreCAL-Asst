@@ -113,6 +113,16 @@ static std::vector<Complex> toComplex(const QString &txt)
     return out;
 }
 
+// Restores the LibreCAL port standards on any exit path, so a stopped or failed run does not leave
+// the module in the last state the calibration happened to switch to.
+struct PortStateGuard {
+    SerialCal &cal;
+    const QStringList &saved;
+    bool done;
+    PortStateGuard(SerialCal &c, const QStringList &s) : cal(c), saved(s), done(false) {}
+    ~PortStateGuard() { if (!done) cal.restorePortStates(saved); }
+};
+
 void CalWorker::run()
 {
     emit log("Starting electronic calibration ...");
@@ -141,6 +151,12 @@ void CalWorker::run()
     }
     emit log(QString("LibreCAL: %1").arg(cal.identify()));
     if (checkStop()) return;
+
+    // Remember which standards the module was switching before the run: the calibration drives all
+    // four ports and would otherwise leave them all at NONE.
+    const QStringList originalPorts = cal.portStates();
+    emit log(QString("LibreCAL port states: %1").arg(originalPorts.join(" / ")));
+    PortStateGuard portGuard(cal, originalPorts);
 
     // ---------- sweep: use the instrument's current settings ----------
     // The point count and frequency range are NEVER written here. Coefficient arrays are locked to
@@ -412,7 +428,9 @@ void CalWorker::run()
         }
     }
 
-    cal.release();
+    // Put the module back the way it was found instead of leaving every port at NONE.
+    cal.restorePortStates(originalPorts);
+    portGuard.done = true;
     cal.close();
     // Leave correction on with the fresh coefficients; StateGuard keeps it that way on success.
     stateGuard.completed = true;

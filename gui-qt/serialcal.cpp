@@ -172,6 +172,37 @@ void SerialCal::release()
         command(QString(":PORT %1 NONE").arg(p), 4000);
 }
 
+QString SerialCal::getPort(int p)
+{
+    return command(QString(":PORT? %1").arg(p), 4000).trimmed();
+}
+
+QStringList SerialCal::portStates()
+{
+    QStringList s;
+    for (int p = 1; p <= 4; p++)
+        s << getPort(p);
+    return s;
+}
+
+void SerialCal::restorePortStates(const QStringList &states)
+{
+    // Each entry is OPEN / SHORT / LOAD / NONE, or "THROUGH <n>" for a through connection.
+    for (int p = 1; p <= 4 && p <= states.size(); p++) {
+        const QString s = states.at(p - 1).trimmed().toUpper();
+        if (s.isEmpty()) continue;
+        if (s.startsWith("THROUGH")) {
+            const QStringList parts = s.split(' ', QString::SkipEmptyParts);
+            const int dest = parts.size() > 1 ? parts.at(1).toInt() : 0;
+            if (dest > 0) {
+                command(QString(":PORT %1 THROUGH %2").arg(p).arg(dest), 8000);
+                continue;
+            }
+        }
+        command(QString(":PORT %1 %2").arg(p).arg(s), 8000);
+    }
+}
+
 double SerialCal::temperature()
 {
     const QString t = command(":TEMPerature?", 4000);
