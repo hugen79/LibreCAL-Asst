@@ -446,31 +446,36 @@ void CalWorker::run()
     portGuard.done = true;
     cal.close();
 
-    // The calibration declared a type covering every port that was calibrated, which is what makes
-    // the instrument show all of them. If it was previously declared on fewer ports, narrow the
-    // declaration back: measured on the hardware, this keeps the coefficients valid (a narrowing
-    // re-declaration does not touch them) while restoring the port display. Only narrow when the
-    // original set is a subset of what was just calibrated — otherwise the coefficients for the
-    // original ports would not exist.
+    // Putting the port display back must never discard part of the calibration that was just made.
+    // Narrowing the declared type would drop the ports that were calibrated but were not declared
+    // before, so it is only safe when the original declaration already covered exactly the ports
+    // this run calibrated. Any other case keeps the full new declaration and logs why.
     if (!originalState.calTypePorts.empty()
-        && originalState.calTypePorts.size() < ports.size()) {
-        bool subset = true;
-        for (size_t i = 0; i < originalState.calTypePorts.size(); i++) {
-            if (std::find(ports.begin(), ports.end(), originalState.calTypePorts[i]) == ports.end()) {
-                subset = false;
+        && originalState.calTypePorts.size() == ports.size()) {
+        bool same = true;
+        for (size_t i = 0; i < ports.size(); i++) {
+            if (std::find(originalState.calTypePorts.begin(), originalState.calTypePorts.end(),
+                          ports[i]) == originalState.calTypePorts.end()) {
+                same = false;
                 break;
             }
         }
-        if (subset) {
+        if (same) {
             QStringList lst;
             for (size_t i = 0; i < originalState.calTypePorts.size(); i++)
                 lst << QString::number(originalState.calTypePorts[i]);
             scpi.write(QString(":SENS1:CORR:COEF:METH:SOLT%1 %2")
                        .arg(originalState.calTypePorts.size()).arg(lst.join(",")));
             QThread::msleep(300);
-            emit log(QString("  calibration type narrowed back to %1 port(s): %2")
+            emit log(QString("  calibration type restored to %1 port(s): %2")
                      .arg(originalState.calTypePorts.size()).arg(lst.join(",")));
+        } else {
+            emit log("  keeping the new calibration type: restoring the previous one would drop "
+                     "the ports calibrated in this run");
         }
+    } else if (!originalState.calTypePorts.empty()) {
+        emit log("  keeping the new calibration type: it covers more ports than the previous one, "
+                 "and narrowing it would discard part of this calibration");
     }
 
     // Leave correction on with the fresh coefficients; StateGuard keeps it that way on success.
