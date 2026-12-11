@@ -14,18 +14,35 @@
 #include <QTableWidgetItem>
 #include <QCheckBox>
 #include <QSet>
+#include <QLocale>
 #include <algorithm>
+
+// The UI is bilingual. Choose the language from the system locale once at startup; no .qm files
+// are needed, so the folder deployment stays self-contained.
+static bool g_english = false;
+static void initLanguage()
+{
+    g_english = (QLocale::system().language() != QLocale::Chinese);
+}
+static QString T(const char *zh, const char *en)
+{
+    return QString::fromUtf8(g_english ? en : zh);
+}
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
       tempTimer(0), vnaReady(false), calReady(false), tempStable(false),
       instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0), portsInitialised(false)
 {
+    initLanguage();                  // system locale -> Chinese or English UI
     ui->setupUi(this);
+    applyUiLanguage();               // replace the Chinese strings baked into the .ui file
     refreshPorts();
 
     ui->twSteps->setColumnCount(4);
-    ui->twSteps->setHorizontalHeaderLabels(QStringList() << "#" << "标准件" << "连接" << "状态");
+    ui->twSteps->setHorizontalHeaderLabels(
+        QStringList() << "#" << T("标准件", "Standard") << T("连接", "Connection")
+                      << T("状态", "Status"));
     ui->twSteps->setColumnWidth(0, 50);
     ui->twSteps->setColumnWidth(1, 170);
     ui->twSteps->setColumnWidth(2, 260);
@@ -65,6 +82,38 @@ MainWindow::~MainWindow()
     delete ui;
 }
 
+void MainWindow::applyUiLanguage()
+{
+    if (!g_english) return;           // the .ui file is already Chinese
+    setWindowTitle("LibreCAL Electronic Calibration · E5071C");
+    ui->gbVna->setTitle("Instrument (VNA)");
+    ui->lHost->setText("IP address");
+    ui->lSicl->setText("SICL-LAN");
+    ui->lVxi->setText("VXI-11 name");
+    ui->lPort->setText("Socket port");
+    ui->btnReadVna->setText("Read instrument settings");
+    ui->lblVnaInfo->setToolTip("Point count and IFBW are the instrument's current settings; "
+                               "calibration does not modify them");
+
+    ui->gbCal->setTitle("LibreCAL");
+    ui->lSerial->setText("Serial port");
+    ui->lCoef->setText("Coefficient set");
+    ui->btnRefresh->setText("Refresh ports");
+
+    ui->gbPorts->setTitle("Calibration ports (multiple allowed; one port runs a 1-port calibration)");
+    ui->chkPort1->setText("Port 1");
+    ui->chkPort2->setText("Port 2");
+    ui->chkPort3->setText("Port 3");
+    ui->chkPort4->setText("Port 4");
+
+    ui->chkAllowUnstable->setText("Allow calibration before temperature stabilizes");
+    ui->btnRun->setText("Start calibration");
+    ui->btnStop->setText("Stop");
+
+    ui->gbSteps->setTitle("Measurement steps");
+    ui->gbLog->setTitle("Run log");
+}
+
 void MainWindow::refreshPorts()
 {
     const QString current = ui->cbSerial->currentText();
@@ -98,9 +147,9 @@ void MainWindow::onPortSelectionChanged()
 {
     const QVector<int> p = selectedPorts();
     QString mode;
-    if (p.isEmpty()) mode = "未选择端口";
-    else if (p.size() == 1) mode = QString("单端口校准（仅端口 %1）").arg(p.first());
-    else mode = QString("%1 端口校准").arg(p.size());
+    if (p.isEmpty()) mode = T("未选择端口", "No port selected");
+    else if (p.size() == 1) mode = T("单端口校准（仅端口 %1）", "1-port calibration (port %1 only)").arg(p.first());
+    else mode = T("%1 端口校准", "%1-port calibration").arg(p.size());
     ui->lblPortMode->setText(mode);
 
     // Warn when the selected set differs from the ports the instrument is measuring: the calibration
@@ -114,21 +163,26 @@ void MainWindow::onPortSelectionChanged()
         QStringList a, b;
         foreach (int x, sortedA) a << QString::number(x);
         foreach (int x, sortedB) b << QString::number(x);
-        ui->teLog->append(QString("端口检查：仪器=%1 选中=%2 %3")
-                          .arg(a.join(","), b.isEmpty() ? QString("无") : b.join(","))
-                          .arg(differs ? QString("→ 将改变仪器端口状态") : QString("→ 一致")));
+        ui->teLog->append(T("端口检查：仪器=%1 选中=%2 %3", "Port check: instrument=%1 selected=%2 %3")
+                          .arg(a.join(","), b.isEmpty() ? T("无", "none") : b.join(","))
+                          .arg(differs ? T("→ 将改变仪器端口状态", "-> will change instrument ports")
+                                       : T("→ 一致", "-> match")));
     }
     if (differs) {
         QStringList a, b;
         foreach (int x, measuredPorts) a << QString::number(x);
         foreach (int x, p) b << QString::number(x);
-        ui->lblPortWarn->setText(QString("⚠ 与仪器当前端口 %1 不一致：校准后会改变仪器端口状态")
+        ui->lblPortWarn->setText(T("⚠ 与仪器当前端口 %1 不一致：校准后会改变仪器端口状态",
+                                   "! Ports differ from the instrument's %1: calibration will change its port state")
                                  .arg(a.join(",")));
         ui->lblPortWarn->setToolTip(
-            QString("仪器正在测量端口 %1，本次勾选的是 %2。\n"
-                    "校准完成后仪器会显示本次校准的端口，无法自动还原为 %1"
-                    "（收窄校准类型会清除多余的系数数组）。")
-            .arg(a.join(","), b.isEmpty() ? QString("无") : b.join(",")));
+            T("仪器正在测量端口 %1，本次勾选的是 %2。\n"
+              "校准完成后仪器会显示本次校准的端口，无法自动还原为 %1"
+              "（收窄校准类型会清除多余的系数数组）。",
+              "The instrument is measuring ports %1; selected: %2.\n"
+              "After calibration it will show the calibrated ports and cannot automatically return "
+              "to %1 (narrowing the calibration type clears extra coefficient arrays).")
+            .arg(a.join(","), b.isEmpty() ? T("无", "none") : b.join(",")));
         ui->lblPortWarn->setStyleSheet("color:#d29922; font-weight:bold;");
     } else {
         ui->lblPortWarn->setText("");
@@ -152,9 +206,9 @@ void MainWindow::updateRunEnabled()
     const bool tempOk = tempStable || ui->chkAllowUnstable->isChecked();
     ui->btnRun->setEnabled(!running && !p.isEmpty() && calReady && tempOk);
 
-    if (!calReady) ui->lblTemp->setText("LibreCAL 未检测到");
-    else if (tempStable) ui->lblTemp->setText("LibreCAL 温度稳定");
-    else ui->lblTemp->setText("LibreCAL 升温中，建议等待");
+    if (!calReady) ui->lblTemp->setText(T("LibreCAL 未检测到", "LibreCAL not detected"));
+    else if (tempStable) ui->lblTemp->setText(T("LibreCAL 温度稳定", "LibreCAL temperature stable"));
+    else ui->lblTemp->setText(T("LibreCAL 升温中，建议等待", "LibreCAL warming up, please wait"));
     ui->lblTemp->setStyleSheet(tempStable ? "color:#3fb950; font-weight:bold;"
                                           : (calReady ? "color:#d29922; font-weight:bold;"
                                                       : "color:#f85149;"));
@@ -177,8 +231,8 @@ void MainWindow::pollLibreCal()
     tempStable = stable;
     QString text;
     if (t >= 0) text = QString("%1 °C · %2").arg(t, 0, 'f', 1)
-                          .arg(stable ? QString("温度稳定") : QString("升温中，建议等待"));
-    else text = stable ? QString("温度稳定") : QString("升温中，建议等待");
+                          .arg(stable ? T("温度稳定", "stable") : T("升温中，建议等待", "warming up, please wait"));
+    else text = stable ? T("温度稳定", "stable") : T("升温中，建议等待", "warming up, please wait");
     ui->lblTemp->setText(text);
     ui->lblTemp->setStyleSheet(stable ? "color:#3fb950; font-weight:bold;"
                                       : "color:#d29922; font-weight:bold;");
@@ -187,13 +241,13 @@ void MainWindow::pollLibreCal()
 
 void MainWindow::readInstrumentSettings()
 {
-    ui->lblVnaInfo->setText("正在读取…");
+    ui->lblVnaInfo->setText(T("正在读取…", "Reading..."));
     QApplication::processEvents();
 
     Scpi scpi;
     if (!scpi.connectAuto(ui->edHost->text().trimmed(), ui->edSicl->text().trimmed(),
                           ui->edVxi->text().trimmed(), (quint16)ui->spPort->value(), 8000)) {
-        ui->lblVnaInfo->setText("连接失败");
+        ui->lblVnaInfo->setText(T("连接失败", "Connection failed"));
         vnaReady = false;
         // Drop the stale port information so the mismatch warning cannot be based on old data.
         measuredPorts.clear();
@@ -245,14 +299,19 @@ void MainWindow::readInstrumentSettings()
         if (measured.contains(p)) measuredPorts << p;
 
     QString model = idn.split(',').value(1);
-    ui->lblVnaInfo->setText(QString("%1 · %2 端口 · %3 点 · IFBW %4 Hz · %5")
-                            .arg(model.isEmpty() ? QString("未知") : model)
+    ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 %5 · IFBW %6 Hz · %7")
+                            .arg(model.isEmpty() ? T("未知", "unknown") : model)
                             .arg(nports > 0 ? QString::number(nports) : QString("?"))
+                            .arg(T("端口", "ports"))
                             .arg(points > 0 ? QString::number(points) : QString("?"))
+                            .arg(T("点", "points"))
                             .arg(ifbw > 0 ? QString::number(ifbw) : QString("?"))
                             .arg(transport));
-    ui->lblVnaInfo->setToolTip("点数与 IFBW 是仪器当前设置；校准不会修改它们");
-    ui->teLog->append(QString("已读取仪器设置：%1 点，IFBW %2 Hz，%3 端口（%4）")
+    ui->lblVnaInfo->setToolTip(T("点数与 IFBW 是仪器当前设置；校准不会修改它们",
+                                 "Point count and IFBW are the instrument's current settings; "
+                                 "calibration does not modify them"));
+    ui->teLog->append(T("已读取仪器设置：%1 点，IFBW %2 Hz，%3 端口（%4）",
+                        "Instrument settings read: %1 points, IFBW %2 Hz, %3 ports (%4)")
                       .arg(points).arg(ifbw).arg(nports).arg(transport));
 
     // Default the port selection to the ports the instrument is already measuring: calibrating only
@@ -284,8 +343,9 @@ void MainWindow::readInstrumentSettings()
 
         QStringList names;
         foreach (int p, defaults) names << QString::number(p);
-        ui->teLog->append(QString("仪器当前测量端口：%1，已设为校准端口")
-                          .arg(names.isEmpty() ? QString("未知") : names.join(",")));
+        ui->teLog->append(T("仪器当前测量端口：%1，已设为校准端口",
+                            "Instrument is measuring ports: %1; set as calibration ports")
+                          .arg(names.isEmpty() ? T("未知", "unknown") : names.join(",")));
     }
     updateRunEnabled();
 }
@@ -297,19 +357,20 @@ void MainWindow::rebuildSteps()
     for (int i = 0; i < ports.size(); i++) {
         foreach (const QString &name, QStringList() << "OPEN" << "SHORT" << "LOAD")
             steps << (QStringList() << QString("P%1 %2").arg(ports[i]).arg(name)
-                                    << QString("端口 %1 接 %2").arg(ports[i]).arg(name));
+                                    << T("端口 %1 接 %2", "Connect %2 to port %1").arg(ports[i]).arg(name));
     }
     for (int a = 0; a < ports.size(); a++)
         for (int b = a + 1; b < ports.size(); b++)
             steps << (QStringList() << QString("THRU %1-%2").arg(ports[a]).arg(ports[b])
-                                    << QString("端口 %1↔%2 直通").arg(ports[a]).arg(ports[b]));
+                                    << T("端口 %1↔%2 直通", "Connect port %1 to %2 (through)")
+                                       .arg(ports[a]).arg(ports[b]));
 
     ui->twSteps->setRowCount(steps.size());
     for (int i = 0; i < steps.size(); i++) {
         ui->twSteps->setItem(i, 0, new QTableWidgetItem(QString::number(i + 1)));
         ui->twSteps->setItem(i, 1, new QTableWidgetItem(steps[i][0]));
         ui->twSteps->setItem(i, 2, new QTableWidgetItem(steps[i][1]));
-        QTableWidgetItem *st = new QTableWidgetItem("待测量");
+        QTableWidgetItem *st = new QTableWidgetItem(T("待测量", "Pending"));
         st->setForeground(QColor(154, 167, 180));
         ui->twSteps->setItem(i, 3, st);
     }
@@ -320,13 +381,15 @@ void MainWindow::startCalibration()
     if (workerThread) return;
     const QVector<int> ports = selectedPorts();
     if (ports.isEmpty()) {
-        QMessageBox::warning(this, "端口", "请至少选择一个校准端口。");
+        QMessageBox::warning(this, T("端口", "Ports"), T("请至少选择一个校准端口。", "Select at least one calibration port."));
         return;
     }
     if (!ui->chkAllowUnstable->isChecked() && !tempStable) {
         QMessageBox::warning(this, "LibreCAL",
-                             "LibreCAL 温度尚未稳定，建议等待稳定后再校准。\n"
-                             "若要强制校准，请勾选「温度未稳定也允许校准」。");
+                             T("LibreCAL 温度尚未稳定，建议等待稳定后再校准。\n"
+                               "若要强制校准，请勾选「温度未稳定也允许校准」。",
+                               "LibreCAL temperature is not stable yet; please wait before calibrating.\n"
+                               "To calibrate anyway, check \"Allow calibration before temperature stabilizes\"."));
         return;
     }
     rebuildSteps();
@@ -349,7 +412,9 @@ void MainWindow::startCalibration()
     cfg.stopHz = 8500000000.0;
 
     if (cfg.serialPort.isEmpty()) {
-        QMessageBox::warning(this, "LibreCAL", "没有可用的串口，请检查 LibreCAL 是否已插入。");
+        QMessageBox::warning(this, "LibreCAL",
+                             T("没有可用的串口，请检查 LibreCAL 是否已插入。",
+                               "No serial port available. Check that LibreCAL is connected."));
         return;
     }
 
@@ -387,7 +452,7 @@ void MainWindow::onStepStart(int index)
     if (index >= 0 && index < ui->twSteps->rowCount()) {
         QTableWidgetItem *it = ui->twSteps->item(index, 3);
         if (it) {
-            it->setText("测量中…");
+            it->setText(T("测量中…", "Measuring..."));
             it->setForeground(QColor(76, 154, 255));
         }
         ui->twSteps->selectRow(index);
@@ -399,7 +464,7 @@ void MainWindow::onStepDone(int index, bool ok)
     if (index >= 0 && index < ui->twSteps->rowCount()) {
         QTableWidgetItem *it = ui->twSteps->item(index, 3);
         if (it) {
-            it->setText(ok ? "已测量" : "失败");
+            it->setText(ok ? T("已测量", "Done") : T("失败", "Failed"));
             it->setForeground(ok ? QColor(63, 185, 80) : QColor(248, 81, 73));
         }
     }
@@ -408,17 +473,17 @@ void MainWindow::onStepDone(int index, bool ok)
 void MainWindow::onFinished(bool ok, const QString &message)
 {
     ui->btnStop->setEnabled(false);
-    ui->lblResult->setText(ok ? "校准完成" : "校准失败");
+    ui->lblResult->setText(ok ? T("校准完成", "Calibration complete") : T("校准失败", "Calibration failed"));
     ui->lblResult->setStyleSheet(ok ? "color:#3fb950; font-weight:bold; font-size:15px;"
                                     : "color:#f85149; font-weight:bold; font-size:15px;");
-    ui->teLog->append(ok ? "校准完成：" + message : "校准失败：" + message);
+    ui->teLog->append((ok ? T("校准完成：", "Calibration complete: ") : T("校准失败：", "Calibration failed: ")) + message);
     if (workerThread) { workerThread->quit(); workerThread = 0; worker = 0; }
     updateRunEnabled();
 
     if (ok)
-        QMessageBox::information(this, "校准完成", message);
+        QMessageBox::information(this, T("校准完成", "Calibration complete"), message);
     else
-        QMessageBox::critical(this, "校准失败", message);
+        QMessageBox::critical(this, T("校准失败", "Calibration failed"), message);
 }
 
 void MainWindow::onError(const QString &msg)

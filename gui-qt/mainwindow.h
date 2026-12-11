@@ -39,6 +39,7 @@ private:
     QVector<int> selectedPorts() const;
     QString portListString() const;
     void updateRunEnabled();
+    void applyUiLanguage();
 
     Ui::MainWindow *ui;
     CalWorker *worker;
