@@ -14,6 +14,7 @@
 #include <QTableWidgetItem>
 #include <QCheckBox>
 #include <QSet>
+#include <algorithm>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
@@ -101,6 +102,39 @@ void MainWindow::onPortSelectionChanged()
     else if (p.size() == 1) mode = QString("单端口校准（仅端口 %1）").arg(p.first());
     else mode = QString("%1 端口校准").arg(p.size());
     ui->lblPortMode->setText(mode);
+
+    // Warn when the selected set differs from the ports the instrument is measuring: the calibration
+    // declares its own port set, and a narrower re-declaration afterwards clears the extra arrays, so
+    // the instrument's displayed state will not be put back.
+    QVector<int> sortedA = measuredPorts, sortedB = p;
+    std::sort(sortedA.begin(), sortedA.end());
+    std::sort(sortedB.begin(), sortedB.end());
+    const bool differs = !measuredPorts.isEmpty() && (sortedA != sortedB);
+    if (!measuredPorts.isEmpty()) {
+        QStringList a, b;
+        foreach (int x, sortedA) a << QString::number(x);
+        foreach (int x, sortedB) b << QString::number(x);
+        ui->teLog->append(QString("端口检查：仪器=%1 选中=%2 %3")
+                          .arg(a.join(","), b.isEmpty() ? QString("无") : b.join(","))
+                          .arg(differs ? QString("→ 将改变仪器端口状态") : QString("→ 一致")));
+    }
+    if (differs) {
+        QStringList a, b;
+        foreach (int x, measuredPorts) a << QString::number(x);
+        foreach (int x, p) b << QString::number(x);
+        ui->lblPortWarn->setText(QString("⚠ 与仪器当前端口 %1 不一致：校准后会改变仪器端口状态")
+                                 .arg(a.join(",")));
+        ui->lblPortWarn->setToolTip(
+            QString("仪器正在测量端口 %1，本次勾选的是 %2。\n"
+                    "校准完成后仪器会显示本次校准的端口，无法自动还原为 %1"
+                    "（收窄校准类型会清除多余的系数数组）。")
+            .arg(a.join(","), b.isEmpty() ? QString("无") : b.join(",")));
+        ui->lblPortWarn->setStyleSheet("color:#d29922; font-weight:bold;");
+    } else {
+        ui->lblPortWarn->setText("");
+        ui->lblPortWarn->setToolTip("");
+    }
+
     rebuildSteps();
     updateRunEnabled();
 }
@@ -204,6 +238,9 @@ void MainWindow::readInstrumentSettings()
     // count and IFBW are only reported, never edited here.
     instrumentPoints = points;
     instrumentIfbw = ifbw;
+    measuredPorts.clear();
+    for (int p = 1; p <= 4; p++)
+        if (measured.contains(p)) measuredPorts << p;
 
     QString model = idn.split(',').value(1);
     ui->lblVnaInfo->setText(QString("%1 · %2 端口 · %3 点 · IFBW %4 Hz · %5")

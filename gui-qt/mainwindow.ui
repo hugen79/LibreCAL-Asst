@@ -49,6 +49,7 @@
        <item><widget class="QCheckBox" name="chkPort3"><property name="text"><string>端口 3</string></property></widget></item>
        <item><widget class="QCheckBox" name="chkPort4"><property name="text"><string>端口 4</string></property></widget></item>
        <item><spacer name="hsPorts"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>40</width><height>20</height></size></property></spacer></item>
+       <item><widget class="QLabel" name="lblPortWarn"><property name="text"><string/></property></widget></item>
        <item><widget class="QLabel" name="lblPortMode"><property name="text"><string/></property></widget></item>
       </layout>
      </widget>

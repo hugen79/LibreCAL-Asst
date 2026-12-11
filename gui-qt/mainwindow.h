@@ -50,6 +50,7 @@ private:
     int instrumentPorts;      // how many ports the instrument reports
     int instrumentPoints;     // point count reported by the instrument (read-only)
     int instrumentIfbw;       // IFBW reported by the instrument (read-only)
+    QVector<int> measuredPorts;   // ports the instrument was actually measuring when last read
     bool portsInitialised;    // the checkbox default was applied from the instrument
 };
 
