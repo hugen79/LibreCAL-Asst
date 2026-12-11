@@ -8,3 +8,7 @@ object_script.*
 debug/
 release/
 deploy/
+launcher.exe
+launcher_icon.res
+librecal-ena-standalone.exe
+

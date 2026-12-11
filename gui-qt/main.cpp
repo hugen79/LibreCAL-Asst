@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "vxi11.h"
 #include <QApplication>
+#include <QIcon>
 #include <QStringList>
 #include <QTextStream>
 #include <QFile>
@@ -29,6 +30,7 @@ int vxiSelfTest(const QStringList &args, QTextStream &out);
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+    a.setWindowIcon(QIcon(":/icons/librecal.ico"));   // taskbar / title bar icon
     QStringList args = QApplication::arguments();
     if (args.contains("--selftest")) {
         // A GUI-subsystem binary has no console of its own. When run from a terminal, attach to

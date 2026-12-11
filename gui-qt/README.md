@@ -3,6 +3,20 @@
 仿 LibreVNA 电子校准界面的独立程序：连接 E5071C 和 LibreCAL，逐点求解 12 项误差模型，
 把系数写入仪器并验证。原生 exe，可在 Windows XP 到 Windows 11 上运行。
 
+界面跟随系统语言自动切换中英文；exe 与窗口使用 LibreCAL 官方图标
+（`resources/librecal.icns` / `librecal.svg`，取自 [jankae/LibreCAL](https://github.com/jankae/LibreCAL)）。
+
+## 两种交付形态
+
+| 形态 | 文件 | 说明 |
+|---|---|---|
+| 文件夹部署 | `deploy\` 整个目录 | 解压即用，启动最快 |
+| 单文件 | `librecal-ena-standalone.exe`（约 28 MB） | 双击即用，首次运行解压到 `%TEMP%\LibrecalENA-<id>` |
+
+单文件用「自解压启动器」实现：Qt 是共享构建，无法静态链接，所以 `launcher.exe` 把整个
+`deploy` 目录附加在自己尾部（见 `launcher.cpp` 里的布局说明），运行时还原到临时目录再启动。
+打包脚本是 `pack_standalone.py`。
+
 ## 为什么是 Qt 5.5.1
 
 Qt 5.5.1 是最后一个提供 Windows XP 官方支持与预编译包的版本（VS2010/MinGW 4.9.2）。
@@ -21,9 +35,9 @@ windeployqt --no-translations release\librecal-gui.exe
 产物在 `release\`（开发）与 `deploy\`（发布）。发布目录约 27 MB：
 
 ```
-librecal-gui.exe          主程序（约 100 KB）
+librecal-gui.exe          主程序
 Qt5Core.dll Qt5Gui.dll    Qt 运行时
-Qt5Widgets.dll Qt5Network.dll Qt5SerialPort.dll
+Qt5Widgets.dll Qt5Network.dll Qt5SerialPort.dll Qt5Svg.dll
 libgcc_s_dw2-1.dll libstdc++-6.dll libwinpthread-1.dll
 platforms\qwindows.dll    平台插件（必需）
 imageformats\*.dll        少量图标格式
@@ -31,15 +45,30 @@ imageformats\*.dll        少量图标格式
 
 `opengl32sw.dll`（15 MB 软件 OpenGL 回退）已移除：程序只用经典控件，不需要它。
 
+图标由 `resources/appicon.rc` 嵌进 exe（资源管理器显示），`resources/icons.qrc` 提供窗口图标。
+
+### 生成单文件
+
+```
+windres -I resources resources\appicon.rc -O coff -o launcher_icon.res
+g++ -O2 -mwindows -static -static-libgcc -static-libstdc++ -s ^
+    -o launcher.exe launcher.cpp launcher_icon.res
+python pack_standalone.py
+```
+
 ## 使用
 
-界面自上而下分三块，与 LibreVNA 的校准对话框一致：
+界面自上而下分几块，与 LibreVNA 的校准对话框一致：
 
-1. **连接与扫描设置** — VNA 地址、SICL-LAN 地址、LibreCAL 串口、端口组合、点数、IFBW
-2. **测量步骤** — 每个标准件的连接提示与实时状态（待测量 / 测量中 / 已测量 / 失败）
-3. **运行日志** — 逐步输出，包括实测幅度、求解结果、每对直通的最差误差
+1. **仪器 (VNA)** — IP、SICL-LAN、VXI-11、Socket 端口；「读取仪器设置」读出点数/IFBW
+2. **LibreCAL** — 串口与系数集
+3. **校准端口** — 默认勾选仪器正在测量的端口；与仪器不一致时右侧给出警告
+4. **测量步骤** — 每个标准件的连接提示与实时状态（待测量 / 测量中 / 已测量 / 失败）
+5. **运行日志** — 逐步输出，包括实测幅度、求解结果、每对直通的最差误差
 
-点「电子校准」前确认 LibreCAL 已插在本机 USB 口（软件会在下拉框里列出 VID:PID = 1209:4122 的串口）。
+「开始校准」前的「校验校准」默认开启；关闭可跳过校准后的复测，缩短约 30% 时间。
+
+点「开始校准」前确认 LibreCAL 已插在本机 USB 口（软件会在下拉框里列出 VID:PID = 1209:4122 的串口）。
 
 ## 连接方式
 
