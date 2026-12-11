@@ -193,8 +193,10 @@ void MainWindow::readInstrumentSettings()
     Scpi scpi;
     if (!scpi.connectAuto(ui->edHost->text().trimmed(), ui->edSicl->text().trimmed(),
                           ui->edVxi->text().trimmed(), (quint16)ui->spPort->value(), 8000)) {
-        ui->lblVnaInfo->setText("");
+        ui->lblVnaInfo->setText("连接失败");
         vnaReady = false;
+        // Drop the stale port information so the mismatch warning cannot be based on old data.
+        measuredPorts.clear();
         updateRunEnabled();
         return;
     }
@@ -255,7 +257,12 @@ void MainWindow::readInstrumentSettings()
 
     // Default the port selection to the ports the instrument is already measuring: calibrating only
     // those keeps the run as short as the measurement. Falls back to every port it has.
-    if (!portsInitialised && (nports > 0 || !measured.isEmpty())) {
+    //
+    // This is applied once automatically, but the "read instrument settings" button re-applies it:
+    // when the operator has changed the port setup on the instrument, pressing that button is an
+    // explicit request to follow the new state.
+    const bool manual = sender() == ui->btnReadVna;
+    if ((manual || !portsInitialised) && (nports > 0 || !measured.isEmpty())) {
         instrumentPorts = nports > 0 ? nports : 4;
         portsInitialised = true;
 
@@ -277,7 +284,7 @@ void MainWindow::readInstrumentSettings()
 
         QStringList names;
         foreach (int p, defaults) names << QString::number(p);
-        ui->teLog->append(QString("仪器当前测量端口：%1，已设为默认校准端口")
+        ui->teLog->append(QString("仪器当前测量端口：%1，已设为校准端口")
                           .arg(names.isEmpty() ? QString("未知") : names.join(",")));
     }
     updateRunEnabled();
