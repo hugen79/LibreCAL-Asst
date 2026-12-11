@@ -398,11 +398,16 @@ void CalWorker::run()
 
     // ---------- verify ----------
     // The through truth was already read while measuring; reuse it instead of reading the
-    // LibreCAL again for every pair.
-    emit log("verifying ...");
+    // LibreCAL again for every pair. Optional: the operator can skip it to shorten the run.
     double worst = 0.0;
+    const bool doVerify = cfg.verify;
+    if (!doVerify) {
+        emit log("skipping verification (disabled by operator)");
+    } else {
+        emit log("verifying ...");
+    }
 
-    if (singlePort) {
+    if (doVerify && singlePort) {
         // No through exists for one port: re-measure each reflection standard with correction on
         // and compare against its FACTORY value.
         const int p = ports[0];
@@ -421,7 +426,7 @@ void CalWorker::run()
             worst = std::max(worst, localWorst);
             emit log(QString("  P%1 %2 worst |dS11| = %3").arg(p).arg(refl[si]).arg(localWorst, 0, 'f', 5));
         }
-    } else {
+    } else if (doVerify) {
         for (size_t a = 0; a < ports.size(); a++) {
             for (size_t b = a + 1; b < ports.size(); b++) {
                 if (checkStop()) return;
@@ -461,6 +466,10 @@ void CalWorker::run()
     // Leave correction on with the fresh coefficients; StateGuard keeps it that way on success.
     stateGuard.completed = true;
 
-    emit finished(true, QString("%1-port calibration over %2 points, worst error %3")
-                         .arg(ports.size()).arg(cfgPoints).arg(worst, 0, 'f', 5));
+    if (doVerify)
+        emit finished(true, QString("%1-port calibration over %2 points, worst error %3")
+                             .arg(ports.size()).arg(cfgPoints).arg(worst, 0, 'f', 5));
+    else
+        emit finished(true, QString("%1-port calibration over %2 points (verification skipped)")
+                             .arg(ports.size()).arg(cfgPoints));
 }

@@ -24,8 +24,9 @@ static int runCalibration(const QStringList &args, QTextStream &out)
     cfg.ifbw = 300;
     cfg.startHz = 300000.0;
     cfg.stopHz = 8500000000.0;
+    cfg.verify = !args.contains("--no-verify");   // verification is on unless explicitly disabled
 
-    // allow overrides: --ports 1,2,3,4 --points 401 --ifbw 1000
+    // allow overrides: --ports 1,2,3,4 --points 401 --ifbw 1000 --no-verify
     for (int i = 0; i < args.size(); i++) {
         if (args[i] == "--ports" && i + 1 < args.size()) cfg.ports = args[i + 1];
         if (args[i] == "--points" && i + 1 < args.size()) cfg.points = args[i + 1].toInt();

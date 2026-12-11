@@ -24,6 +24,7 @@ public:
         int points;
         int ifbw;
         double startHz, stopHz;
+        bool verify;          // measure the standards again to prove the calibration works
     };
 
     explicit CalWorker(const Config &cfg, QObject *parent = 0);

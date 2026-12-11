@@ -107,6 +107,7 @@ void MainWindow::applyUiLanguage()
     ui->chkPort4->setText("Port 4");
 
     ui->chkAllowUnstable->setText("Allow calibration before temperature stabilizes");
+    ui->chkVerify->setText("Verify calibration");
     ui->btnRun->setText("Start calibration");
     ui->btnStop->setText("Stop");
 
@@ -410,6 +411,7 @@ void MainWindow::startCalibration()
     cfg.ifbw = instrumentIfbw;
     cfg.startHz = 300000.0;
     cfg.stopHz = 8500000000.0;
+    cfg.verify = ui->chkVerify->isChecked();
 
     if (cfg.serialPort.isEmpty()) {
         QMessageBox::warning(this, "LibreCAL",

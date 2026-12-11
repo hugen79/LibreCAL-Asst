@@ -59,6 +59,7 @@
       <item><widget class="QLabel" name="lblTemp"><property name="text"><string>LibreCAL 温度</string></property></widget></item>
       <item><widget class="QCheckBox" name="chkAllowUnstable"><property name="text"><string>温度未稳定也允许校准</string></property></widget></item>
       <item><spacer name="hsBtn"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>20</width><height>20</height></size></property></spacer></item>
+      <item><widget class="QCheckBox" name="chkVerify"><property name="text"><string>校验校准</string></property><property name="checked"><bool>true</bool></property></widget></item>
       <item><widget class="QPushButton" name="btnRun"><property name="text"><string>开始校准</string></property></widget></item>
       <item><widget class="QPushButton" name="btnStop"><property name="text"><string>停止</string></property><property name="enabled"><bool>false</bool></property></widget></item>
       <item><spacer name="hs"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>40</width><height>20</height></size></property></spacer></item>
