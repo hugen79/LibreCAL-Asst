@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QTableWidgetItem>
 #include <QCheckBox>
+#include <QSet>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
@@ -167,6 +168,33 @@ void MainWindow::readInstrumentSettings()
     const int points = scpi.query(":SENS:SWE:POIN?").toInt();
     const int ifbw = (int)scpi.query(":SENS:BAND:RES?").toDouble();
     const int nports = scpi.query("SERV:PORT:COUN?").toInt();
+
+    // Which ports is the instrument actually measuring? Derive it from the trace parameters: an
+    // S21 trace means ports 1 and 2 are in use, so defaulting the calibration to that set keeps the
+    // run as short as the measurement itself. Read before anything changes PAR1.
+    QSet<int> measured;
+    {
+        const int ntraces = qMax(1, scpi.query(":CALC:PAR:COUN?").toInt());
+        for (int i = 1; i <= ntraces && i <= 4; i++) {
+            const QString def = scpi.query(QString(":CALC:PAR%1:DEF?").arg(i)).trimmed().toUpper();
+            if (def.size() == 3 && def.at(0) == 'S') {
+                const int a = def.at(1).digitValue();
+                const int b = def.at(2).digitValue();
+                if (a > 0) measured.insert(a);
+                if (b > 0) measured.insert(b);
+            }
+        }
+    }
+    // Ports the instrument currently declares as calibrated are also in use.
+    {
+        const QStringList parts = scpi.query(":SENS1:CORR:TYPE1?")
+                                  .split(',', QString::SkipEmptyParts);
+        for (int i = 1; i < parts.size(); i++) {
+            const int p = parts.at(i).toInt();
+            if (p > 0) measured.insert(p);
+        }
+    }
+
     // Take the transport name before closing: close() resets the mode to "not connected".
     const QString transport = scpi.modeName();
     scpi.close();
@@ -188,17 +216,32 @@ void MainWindow::readInstrumentSettings()
     ui->teLog->append(QString("已读取仪器设置：%1 点，IFBW %2 Hz，%3 端口（%4）")
                       .arg(points).arg(ifbw).arg(nports).arg(transport));
 
-    // Default the port selection to every port the instrument actually has.
-    if (nports > 0 && !portsInitialised) {
-        instrumentPorts = nports;
+    // Default the port selection to the ports the instrument is already measuring: calibrating only
+    // those keeps the run as short as the measurement. Falls back to every port it has.
+    if (!portsInitialised && (nports > 0 || !measured.isEmpty())) {
+        instrumentPorts = nports > 0 ? nports : 4;
         portsInitialised = true;
-        ui->chkPort1->setChecked(nports >= 1);
-        ui->chkPort2->setChecked(nports >= 2);
-        ui->chkPort3->setChecked(nports >= 3);
-        ui->chkPort4->setChecked(nports >= 4);
-        // ports beyond the instrument's count are not usable
-        ui->chkPort3->setEnabled(nports >= 3);
-        ui->chkPort4->setEnabled(nports >= 4);
+
+        QVector<int> defaults;
+        if (!measured.isEmpty()) {
+            for (int p = 1; p <= 4; p++)
+                if (measured.contains(p)) defaults << p;
+        } else {
+            for (int p = 1; p <= instrumentPorts; p++) defaults << p;
+        }
+
+        ui->chkPort1->setChecked(defaults.contains(1));
+        ui->chkPort2->setChecked(defaults.contains(2));
+        ui->chkPort3->setChecked(defaults.contains(3));
+        ui->chkPort4->setChecked(defaults.contains(4));
+        // Ports the instrument does not have cannot be selected.
+        ui->chkPort3->setEnabled(instrumentPorts >= 3);
+        ui->chkPort4->setEnabled(instrumentPorts >= 4);
+
+        QStringList names;
+        foreach (int p, defaults) names << QString::number(p);
+        ui->teLog->append(QString("仪器当前测量端口：%1，已设为默认校准端口")
+                          .arg(names.isEmpty() ? QString("未知") : names.join(",")));
     }
     updateRunEnabled();
 }
