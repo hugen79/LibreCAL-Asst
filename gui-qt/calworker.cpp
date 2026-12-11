@@ -15,6 +15,7 @@
 struct SavedInstrumentState {
     QString startHz, stopHz, points, ifbw;
     QString correction, triggerSource, continuous;
+    QString traceParam;      // the S-parameter PAR1 was showing before the calibration
     bool valid = false;
 };
 
@@ -28,6 +29,9 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi)
     s.correction = scpi.query(":SENS1:CORR:STAT?");
     s.triggerSource = scpi.query(":TRIG:SOUR?");
     s.continuous = scpi.query(":INIT:CONT?");
+    // Reading raw data re-defines PAR1 for every S-parameter, which leaves the operator's trace
+    // showing something else. Remember what it was so it can be put back.
+    s.traceParam = scpi.query(":CALC:PAR1:DEF?");
     s.valid = true;
     return s;
 }
@@ -53,6 +57,12 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
     restore(":SENS:BAND:RES?", s.ifbw);
     restore(":INIT:CONT?", s.continuous);
     restore(":TRIG:SOUR?", s.triggerSource);
+    // Put the operator's trace back, last, so it is what they see when the run ends.
+    if (!s.traceParam.isEmpty()) {
+        const QString now = scpi.query(":CALC:PAR1:DEF?").trimmed();
+        if (now.compare(s.traceParam.trimmed(), Qt::CaseInsensitive) != 0)
+            scpi.write(QString(":CALC:PAR1:DEF %1").arg(s.traceParam.trimmed()));
+    }
     if (restoreCorrection && !s.correction.isEmpty()) {
         const QString now = scpi.query(":SENS1:CORR:STAT?").trimmed();
         if (now != s.correction.trimmed())

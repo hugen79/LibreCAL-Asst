@@ -48,6 +48,8 @@ private:
     bool calReady;
     bool tempStable;
     int instrumentPorts;      // how many ports the instrument reports
+    int instrumentPoints;     // point count reported by the instrument (read-only)
+    int instrumentIfbw;       // IFBW reported by the instrument (read-only)
     bool portsInitialised;    // the checkbox default was applied from the instrument
 };
 

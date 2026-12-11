@@ -13,12 +13,11 @@
 #include <QStringList>
 #include <QTableWidgetItem>
 #include <QCheckBox>
-#include <QAbstractSpinBox>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
       tempTimer(0), vnaReady(false), calReady(false), tempStable(false),
-      instrumentPorts(0), portsInitialised(false)
+      instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0), portsInitialised(false)
 {
     ui->setupUi(this);
     refreshPorts();
@@ -173,22 +172,19 @@ void MainWindow::readInstrumentSettings()
     scpi.close();
 
     vnaReady = true;
-    if (points > 0) ui->spPoints->setValue(points);
-    if (ifbw > 0) ui->spIfbw->setValue(ifbw);
-    // The sweep belongs to the instrument: point count and IFBW are display-only. The calibration
-    // uses them as-is so the coefficient arrays stay point-for-point and are never interpolated.
-    ui->spPoints->setReadOnly(true);
-    ui->spIfbw->setReadOnly(true);
-    ui->spPoints->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    ui->spIfbw->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    ui->spPoints->setToolTip("仪器当前点数（只读）；校准不会修改仪器扫描设置");
-    ui->spIfbw->setToolTip("仪器当前 IFBW（只读）；校准不会修改仪器扫描设置");
+    // The sweep belongs to the instrument: the calibration reads and reuses it as-is, so the point
+    // count and IFBW are only reported, never edited here.
+    instrumentPoints = points;
+    instrumentIfbw = ifbw;
 
     QString model = idn.split(',').value(1);
-    ui->lblVnaInfo->setText(QString("%1 · %2 端口 · %3")
+    ui->lblVnaInfo->setText(QString("%1 · %2 端口 · %3 点 · IFBW %4 Hz · %5")
                             .arg(model.isEmpty() ? QString("未知") : model)
                             .arg(nports > 0 ? QString::number(nports) : QString("?"))
+                            .arg(points > 0 ? QString::number(points) : QString("?"))
+                            .arg(ifbw > 0 ? QString::number(ifbw) : QString("?"))
                             .arg(transport));
+    ui->lblVnaInfo->setToolTip("点数与 IFBW 是仪器当前设置；校准不会修改它们");
     ui->teLog->append(QString("已读取仪器设置：%1 点，IFBW %2 Hz，%3 端口（%4）")
                       .arg(points).arg(ifbw).arg(nports).arg(transport));
 
@@ -259,8 +255,9 @@ void MainWindow::startCalibration()
     cfg.serialPort = ui->cbSerial->currentText();
     cfg.coefficientSet = ui->cbCoefSet->currentText();
     cfg.ports = portListString();
-    cfg.points = ui->spPoints->value();
-    cfg.ifbw = ui->spIfbw->value();
+    // Point count and IFBW are not sent: CalWorker reads and reuses the instrument's own sweep.
+    cfg.points = instrumentPoints;
+    cfg.ifbw = instrumentIfbw;
     cfg.startHz = 300000.0;
     cfg.stopHz = 8500000000.0;
 
