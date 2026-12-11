@@ -6,6 +6,7 @@
 #include "solver.h"
 
 #include <QThread>
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <string>
@@ -16,6 +17,8 @@ struct SavedInstrumentState {
     QString startHz, stopHz, points, ifbw;
     QString correction, triggerSource, continuous;
     QString traceParam;      // the S-parameter PAR1 was showing before the calibration
+    QString calType;         // ":SENS1:CORR:TYPE1?" before the run, e.g. "SOLT2,+1,+2,+0,+0"
+    std::vector<int> calTypePorts;   // ports declared by that calibration type (empty if none)
     bool valid = false;
 };
 
@@ -32,6 +35,16 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi)
     // Reading raw data re-defines PAR1 for every S-parameter, which leaves the operator's trace
     // showing something else. Remember what it was so it can be put back.
     s.traceParam = scpi.query(":CALC:PAR1:DEF?");
+    // Which ports the instrument had declared as calibrated. Declaring a narrower set afterwards
+    // keeps the coefficients valid, so this is what lets the port display be put back.
+    s.calType = scpi.query(":SENS1:CORR:TYPE1?");
+    {
+        const QStringList parts = s.calType.split(',', QString::SkipEmptyParts);
+        for (int i = 1; i < parts.size(); i++) {
+            const int p = parts.at(i).toInt();
+            if (p > 0) s.calTypePorts.push_back(p);
+        }
+    }
     s.valid = true;
     return s;
 }
@@ -432,6 +445,34 @@ void CalWorker::run()
     cal.restorePortStates(originalPorts);
     portGuard.done = true;
     cal.close();
+
+    // The calibration declared a type covering every port that was calibrated, which is what makes
+    // the instrument show all of them. If it was previously declared on fewer ports, narrow the
+    // declaration back: measured on the hardware, this keeps the coefficients valid (a narrowing
+    // re-declaration does not touch them) while restoring the port display. Only narrow when the
+    // original set is a subset of what was just calibrated — otherwise the coefficients for the
+    // original ports would not exist.
+    if (!originalState.calTypePorts.empty()
+        && originalState.calTypePorts.size() < ports.size()) {
+        bool subset = true;
+        for (size_t i = 0; i < originalState.calTypePorts.size(); i++) {
+            if (std::find(ports.begin(), ports.end(), originalState.calTypePorts[i]) == ports.end()) {
+                subset = false;
+                break;
+            }
+        }
+        if (subset) {
+            QStringList lst;
+            for (size_t i = 0; i < originalState.calTypePorts.size(); i++)
+                lst << QString::number(originalState.calTypePorts[i]);
+            scpi.write(QString(":SENS1:CORR:COEF:METH:SOLT%1 %2")
+                       .arg(originalState.calTypePorts.size()).arg(lst.join(",")));
+            QThread::msleep(300);
+            emit log(QString("  calibration type narrowed back to %1 port(s): %2")
+                     .arg(originalState.calTypePorts.size()).arg(lst.join(",")));
+        }
+    }
+
     // Leave correction on with the fresh coefficients; StateGuard keeps it that way on success.
     stateGuard.completed = true;
 
