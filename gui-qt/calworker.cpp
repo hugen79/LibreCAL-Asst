@@ -446,43 +446,17 @@ void CalWorker::run()
     portGuard.done = true;
     cal.close();
 
-    // Putting the port display back must never discard part of the calibration that was just made.
+    // The calibration type is deliberately left as written by this run.
     //
-    // Measured on the hardware: re-declaring a NARROWER calibration type does not merely stop
-    // applying the extra ports, it clears their coefficient arrays. Narrowing a SOLT2 declaration
-    // to SOLT1 leaves the type at NONE and the port-2 arrays unreadable; declaring SOLT2 again
-    // afterwards only produces unit-valued arrays, so the calibrated data is gone for good.
+    // Measured on the hardware: ANY :SENS1:CORR:COEF:METH:SOLTn command re-initialises the
+    // coefficient arrays, even when it repeats exactly the type and ports already in effect. The
+    // run therefore ends with the instrument reporting the ports it just calibrated; re-sending the
+    // earlier declaration to restore the port display silently threw the calibration away
+    // (ED read back as 0 while the type still said SOLT1).
     //
-    // The declaration is therefore only re-sent when it names exactly the ports this run
-    // calibrated, which makes it a no-op with respect to the coefficients. Any other combination
-    // keeps the new declaration and logs why.
-    if (!originalState.calTypePorts.empty()
-        && originalState.calTypePorts.size() == ports.size()) {
-        bool same = true;
-        for (size_t i = 0; i < ports.size(); i++) {
-            if (std::find(originalState.calTypePorts.begin(), originalState.calTypePorts.end(),
-                          ports[i]) == originalState.calTypePorts.end()) {
-                same = false;
-                break;
-            }
-        }
-        if (same) {
-            QStringList lst;
-            for (size_t i = 0; i < originalState.calTypePorts.size(); i++)
-                lst << QString::number(originalState.calTypePorts[i]);
-            scpi.write(QString(":SENS1:CORR:COEF:METH:SOLT%1 %2")
-                       .arg(originalState.calTypePorts.size()).arg(lst.join(",")));
-            QThread::msleep(300);
-            emit log(QString("  calibration type restored to %1 port(s): %2")
-                     .arg(originalState.calTypePorts.size()).arg(lst.join(",")));
-        } else {
-            emit log("  keeping the new calibration type: restoring the previous one would drop "
-                     "the ports calibrated in this run");
-        }
-    } else if (!originalState.calTypePorts.empty()) {
-        emit log("  keeping the new calibration type: it covers more ports than the previous one, "
-                 "and narrowing it would discard part of this calibration");
-    }
+    // The consequence to be aware of: when more ports are calibrated than were declared before, the
+    // instrument keeps showing the calibrated set afterwards. The mismatch warning in the GUI tells
+    // the operator this will happen before the run starts.
 
     // Leave correction on with the fresh coefficients; StateGuard keeps it that way on success.
     stateGuard.completed = true;
