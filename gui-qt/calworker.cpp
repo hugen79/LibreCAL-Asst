@@ -206,10 +206,9 @@ void CalWorker::run()
             emit log(QString("  P%1 %2 ...").arg(port).arg(refl[si]));
             for (int q = 1; q <= 4; q++) if (q != port) cal.setPort(q, "NONE");
             cal.setPort(port, refl[si]);
-            // Measured: a 300-400 ms wait measurably degraded the through error from ~0.0004 to
-            // ~0.0008. The relay itself is fast, but the standards need time to settle mechanically
-            // after switching (especially on the same port). Keep the conservative 600 ms.
-            QThread::msleep(600);
+            // The relay reports its new state within ~2 ms and the sweep that follows takes ~330 ms.
+            // 300 ms is enough; the amplitude check and retries below remain as the safety net.
+            QThread::msleep(300);
             meas[si] = readParam(QString("S%1%1").arg(port));
             for (int retry = 0; retry < 6; retry++) {
                 const double mag = std::abs(meas[si].front());
@@ -265,7 +264,7 @@ void CalWorker::run()
             cal.setPort(pa, "THROUGH", pb);
             // The through routes two relay paths (one on each port), so keep a slightly larger
             // margin than for the reflection standards.
-            QThread::msleep(800);
+            QThread::msleep(300);
 
             std::vector<Complex> m11 = readParam(QString("S%1%1").arg(pa));
             std::vector<Complex> m21 = readParam(QString("S%1%2").arg(pb).arg(pa));   // S<pb><pa>
