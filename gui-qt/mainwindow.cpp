@@ -15,6 +15,7 @@
 #include <QCheckBox>
 #include <QSet>
 #include <QLocale>
+#include <QSettings>
 #include <algorithm>
 
 // The UI is bilingual. Choose the language from the system locale once at startup; no .qm files
@@ -37,6 +38,16 @@ MainWindow::MainWindow(QWidget *parent)
     initLanguage();                  // system locale -> Chinese or English UI
     ui->setupUi(this);
     applyUiLanguage();               // replace the Chinese strings baked into the .ui file
+
+    // Remember the instrument address between runs; the .ui default (127.0.0.1) is only the first-run
+    // fallback.
+    {
+        QSettings s;
+        const QString saved = s.value("vna/host").toString();
+        if (!saved.isEmpty())
+            ui->edHost->setText(saved);
+    }
+
     refreshPorts();
 
     ui->twSteps->setColumnCount(4);
@@ -267,6 +278,11 @@ void MainWindow::readInstrumentSettings()
     }
     const QString idn = scpi.query("*IDN?");
     const bool isSna = idn.contains("Siglent", Qt::CaseInsensitive);
+    // Remember an address that actually answered, so the next launch reconnects to it.
+    {
+        QSettings s;
+        s.setValue("vna/host", ui->edHost->text().trimmed());
+    }
     const int points = scpi.query(":SENS:SWE:POIN?").toInt();
     const int ifbw = (int)scpi.query(":SENS:BAND:RES?").toDouble();
     const int nports = scpi.query("SERV:PORT:COUN?").toInt();
@@ -510,6 +526,10 @@ void MainWindow::onError(const QString &msg)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    {
+        QSettings s;
+        s.setValue("vna/host", ui->edHost->text().trimmed());
+    }
     stopCalibration();
     event->accept();
 }

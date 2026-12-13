@@ -30,6 +30,9 @@ int vxiSelfTest(const QStringList &args, QTextStream &out);
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+    // Used by QSettings to remember the last instrument address (HKCU\Software\...).
+    a.setOrganizationName("Librecal");
+    a.setApplicationName("Librecal-ENA");
     a.setWindowIcon(QIcon(":/icons/librecal.ico"));   // taskbar / title bar icon
     QStringList args = QApplication::arguments();
     if (args.contains("--selftest")) {
