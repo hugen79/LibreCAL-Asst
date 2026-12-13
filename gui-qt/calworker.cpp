@@ -261,6 +261,31 @@ void CalWorker::run()
     if (singlePort)
         emit log(QString("single-port calibration on port %1 (no through needed)").arg(ports[0]));
 
+    // The LibreCAL's FACTORY data has a finite range (9 kHz - 8.5 GHz on this module). Outside it the
+    // reference would have to be extrapolated, which is not a calibration at all, so refuse early —
+    // before any standard is measured.
+    {
+        CoeffTable probe = cal.coefficients(cfg.coefficientSet,
+                                            SerialCal::coefficientName("OPEN", ports[0], 0));
+        if (!probe.isEmpty()) {
+            const double lo = probe.first().at(0);
+            const double hi = probe.last().at(0);
+            if (freqs.front() < lo - 1.0 || freqs.back() > hi + 1.0) {
+                emit error(QString("the sweep %1-%2 GHz is outside the LibreCAL coefficient range "
+                                   "%3-%4 GHz; narrow the sweep or choose a channel that stays "
+                                   "inside it")
+                           .arg(freqs.front() / 1e9, 0, 'f', 3)
+                           .arg(freqs.back() / 1e9, 0, 'f', 3)
+                           .arg(lo / 1e9, 0, 'f', 3)
+                           .arg(hi / 1e9, 0, 'f', 3));
+                emit finished(false, "sweep outside the LibreCAL coefficient range");
+                return;
+            }
+            emit log(QString("LibreCAL coefficients cover %1-%2 GHz")
+                     .arg(lo / 1e9, 0, 'f', 3).arg(hi / 1e9, 0, 'f', 3));
+        }
+    }
+
     auto readParam = [&](const QString &sp) -> std::vector<Complex> {
         // The ENA ignores the argument of :SENS:DATA:CORR? and returns the selected trace, so PAR1
         // has to be re-defined first. The SNA honours the argument, so its display is left alone.

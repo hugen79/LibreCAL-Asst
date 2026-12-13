@@ -165,6 +165,18 @@ def calibrate(vna, cal: LibreCAL, coefficient_source, ports=(1, 2, 3, 4), points
             f'IFBW {vna.ifbw()} Hz, {sweep_s:.3f} s/sweep')
         if len(freqs) != points:
             raise RuntimeError(f'axis has {len(freqs)} points, asked for {points}')
+
+        # The LibreCAL's FACTORY data has a finite range (9 kHz - 8.5 GHz on this module). A sweep
+        # outside it would be "calibrated" against extrapolated references that do not exist, so the
+        # run is refused instead.
+        probe_rows = coefficient_source(f'P{ports[0]}_OPEN')
+        lo, hi = probe_rows[0][0], probe_rows[-1][0]
+        if freqs[0] < lo - 1.0 or freqs[-1] > hi + 1.0:
+            raise RuntimeError(
+                f'the sweep {freqs[0] / 1e9:.3f}-{freqs[-1] / 1e9:.3f} GHz is outside the LibreCAL '
+                f'coefficient range {lo / 1e9:.3f}-{hi / 1e9:.3f} GHz; narrow the sweep or select a '
+                f'channel that stays inside it')
+
         vna.setup_traces()
 
         truth = load_truth(freqs, coefficient_source, ports, pairs)
