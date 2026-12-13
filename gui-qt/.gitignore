@@ -14,3 +14,7 @@ librecal-ena-standalone.exe
 
 *.zip
 
+plan*.txt
+p3.txt
+*.log
+
