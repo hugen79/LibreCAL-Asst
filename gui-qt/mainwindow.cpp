@@ -161,8 +161,9 @@ QString MainWindow::planText() const
     for (int i = 0; i < plan.size(); i++) {
         QStringList ps;
         foreach (int p, plan[i].ports) ps << QString::number(p);
-        out << QString("  CH%1 ports=%2 stepBase=%3")
-               .arg(plan[i].channel).arg(ps.join(",")).arg(plan[i].stepBase);
+        out << QString("  CH%1 ports=%2 stepBase=%3 level=%4 pts=%5 ifbw=%6")
+               .arg(plan[i].channel).arg(ps.join(",")).arg(plan[i].stepBase)
+               .arg(plan[i].level).arg(plan[i].points).arg(plan[i].ifbw);
     }
     return out.join("\n");
 }
@@ -383,12 +384,33 @@ void MainWindow::readInstrumentSettings()
         job.ifbw = (int)scpi.query(chp + ":BAND:RES?").toDouble();
         job.startHz = scpi.query(chp + ":FREQ:STAR?").toDouble();
         job.stopHz = scpi.query(chp + ":FREQ:STOP?").toDouble();
+
+        // What can be calibrated on this channel?
+        //   reflection readable + every instrument port -> full calibration   (green)
+        //   reflection readable but only some ports    -> single-port only    (yellow)
+        //   no reflection but transmission readable    -> response (thru)     (orange)
+        const int want = 2 * job.points;
+        const int n11 = scpi.query(chp + ":DATA:CORR? S11").count(',') + 1;
+        const int n21 = scpi.query(chp + ":DATA:CORR? S21").count(',') + 1;
+        const bool haveReflection = (job.points > 0 && n11 == want);
+        const bool haveTransmission = (job.points > 0 && n21 == want);
+        if (haveReflection)
+            job.level = (job.ports.size() >= instrumentPorts) ? 2 : 1;
+        else if (haveTransmission && job.ports.size() >= 2)
+            job.level = 0;
+        else
+            job.level = 1;                    // nothing better known; the run reports the details
+
         plan << job;
 
         QStringList ps;
         foreach (int p, job.ports) ps << QString::number(p);
-        desc << QString("CH%1: %2 %3 · %4 %5 · IFBW %6 Hz · %7-%8 GHz")
-                .arg(job.channel)
+        const QString level =
+            (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
+          : (job.level == 1) ? T("仅单端口校准", "single-port calibration only")
+                             : T("仅归一化直通", "normalization (thru) only");
+        desc << QString("CH%1 · %2\n    %3 %4 · %5 %6 · IFBW %7 Hz · %8-%9 GHz")
+                .arg(job.channel).arg(level)
                 .arg(T("端口", "ports")).arg(ps.join(","))
                 .arg(job.points).arg(T("点", "pts"))
                 .arg(job.ifbw)
@@ -396,10 +418,7 @@ void MainWindow::readInstrumentSettings()
                 .arg(job.stopHz / 1e9, 0, 'f', 3);
     }
 
-    ui->lblPlan->setText(desc.join("\n"));
-    ui->lblPlan->setToolTip(T("这些项目由仪器当前状态自动决定，运行时全部校准",
-                              "These items follow the instrument's current state and are all "
-                              "calibrated in one run"));
+    showPlan();
 
     const QString transport = scpi.modeName();
     scpi.close();
@@ -427,6 +446,53 @@ void MainWindow::readInstrumentSettings()
 
     rebuildSteps();
     updateRunEnabled();
+}
+
+void MainWindow::showPlan()
+{
+    // One row per channel, bordered by what can be calibrated there:
+    //   green  = every instrument port, full calibration
+    //   yellow = a single port
+    //   orange = transmission only, normalization (thru)
+    foreach (QLabel *row, planRows) {
+        ui->vlPlan->removeWidget(row);
+        row->deleteLater();
+    }
+    planRows.clear();
+
+    if (plan.isEmpty()) {
+        ui->lblPlan->setVisible(true);
+        ui->lblPlan->setText(T("读取仪器设置后显示", "Read the instrument settings to list them"));
+        return;
+    }
+    ui->lblPlan->setVisible(false);
+
+    for (int i = 0; i < plan.size(); i++) {
+        const ChannelJob &job = plan[i];
+        QStringList ps;
+        foreach (int p, job.ports) ps << QString::number(p);
+        const QString level =
+            (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
+          : (job.level == 1) ? T("仅单端口校准", "single-port calibration only")
+                             : T("仅归一化直通", "normalization (thru) only");
+        const QString colour =
+            (job.level == 2) ? "#3fb950" : (job.level == 1) ? "#d29922" : "#f0883e";
+
+        QLabel *row = new QLabel(ui->gbPorts);
+        row->setTextFormat(Qt::PlainText);
+        row->setWordWrap(true);
+        row->setText(QString("CH%1 · %2\n    %3 %4 · %5 %6 · IFBW %7 Hz · %8-%9 GHz")
+                     .arg(job.channel).arg(level)
+                     .arg(T("端口", "ports")).arg(ps.join(","))
+                     .arg(job.points).arg(T("点", "pts"))
+                     .arg(job.ifbw)
+                     .arg(job.startHz / 1e9, 0, 'f', 3)
+                     .arg(job.stopHz / 1e9, 0, 'f', 3));
+        row->setStyleSheet(QString("border:2px solid %1; border-radius:4px; padding:4px; margin:1px;")
+                           .arg(colour));
+        ui->vlPlan->addWidget(row);
+        planRows << row;
+    }
 }
 
 void MainWindow::rebuildSteps()

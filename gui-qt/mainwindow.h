@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QVector>
 #include <QString>
+#include <QLabel>
 
 namespace Ui { class MainWindow; }
 class CalWorker;
@@ -50,11 +51,14 @@ private:
         int ifbw;
         double startHz;
         double stopHz;
+        int level;           // 2 = full, 1 = single port, 0 = response (thru) only
     };
 
     void applyUiLanguage();
     void startChannel(int index);        // launch the worker for plan[index]
     QString planSummary() const;
+    void showPlan();                     // one coloured row per channel
+    QVector<QLabel *> planRows;          // rows created by showPlan()
 
     Ui::MainWindow *ui;
     CalWorker *worker;
