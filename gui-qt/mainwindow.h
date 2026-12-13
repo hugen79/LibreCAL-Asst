@@ -20,6 +20,7 @@ public:
     void setHost(const QString &host);   // pre-fill the instrument address (--host)
     QString planText() const;            // the detected calibration plan (--dump-plan)
     void setAutoConfirm(bool on);        // skip the dialogs (--run-plan, automated runs)
+    static void setHeadless(bool on);    // suppress the startup auto-read (diagnostic modes)
     bool isBusy() const;
 
 private slots:
@@ -45,6 +46,10 @@ private:
         int channel;
         QVector<int> ports;
         int stepBase;        // first row of this channel in the steps table
+        int points;          // this channel's own sweep
+        int ifbw;
+        double startHz;
+        double stopHz;
     };
 
     void applyUiLanguage();

@@ -234,10 +234,10 @@ void CalWorker::run()
     }
     // Only the settings needed for raw measurement are changed; StateGuard restores them all.
     scpi.write(chp + ":CORR:STAT 0");
-    scpi.write(":TRIG:SOUR MAN");
-    // Continuous sweeping plus TRIG:SING/*OPC? does not wait for the new sweep, so the read can
-    // return the previous standard. A 250 ms margin after the trigger measured 9 of 9 correct here;
-    // single-sweep mode (:INIT:CONT 0) froze the data on this unit and is not used.
+    // The SNA is sampled from a free-running sweep. On this unit TRIG:SING + *OPC? returns the sweep
+    // that was already finished, so reads came back one standard late; free-running reads with a
+    // settle wait were correct every time. The ENA keeps its verified manual-trigger path.
+    scpi.write(isSna ? ":TRIG:SOUR INT" : ":TRIG:SOUR MAN");
     scpi.write(":INIT:CONT 1");
     QThread::msleep(300);
 
@@ -293,11 +293,15 @@ void CalWorker::run()
     auto readParam = [&](const QString &sparam) -> std::vector<Complex> {
         // The ENA ignores the argument of :SENS:DATA:CORR? and returns the selected trace, so PAR1
         // has to be re-defined first. The SNA honours the argument, so its display is left alone.
-        if (!isSna)
+        if (!isSna) {
             scpi.write(QString(":CALC:PAR1:DEF %1").arg(sparam));
-        scpi.write("TRIG:SING");
-        scpi.query("*OPC?");
-        QThread::msleep(isSna ? 250 : 120);
+            scpi.write("TRIG:SING");
+            scpi.query("*OPC?");
+            QThread::msleep(120);
+        } else {
+            // Free-running sweep: give it a few sweeps since the standard was switched, then read.
+            QThread::msleep(250);
+        }
         return toComplex(scpi.query(QString("%1:DATA:CORR? %2").arg(chp, sparam)));
     };
 
@@ -326,8 +330,9 @@ void CalWorker::run()
             emit log(QString("  P%1 %2 ...").arg(port).arg(refl[si]));
             for (int q = 1; q <= 4; q++) if (q != port) cal.setPort(q, "NONE");
             cal.setPort(port, refl[si]);
-            // The relay reports its new state within ~2 ms and the sweep that follows takes ~330 ms.
-            QThread::msleep(300);
+            // The relay reports its new state within ~2 ms, but the analyzer needs a few sweeps to
+            // show it: 900 ms measured reliably on the SNA, 300 ms is enough on the ENA.
+            QThread::msleep(isSna ? 900 : 300);
             meas[si] = readParam(QString("S%1%1").arg(port));
             // Check the length before touching the data: a channel that does not measure this
             // parameter answers with a single invalid value, and indexing an empty vector is
@@ -440,7 +445,7 @@ void CalWorker::run()
             cal.setPort(pa, "THROUGH", pb);
             // The through routes two relay paths (one on each port), so keep a slightly larger
             // margin than for the reflection standards.
-            QThread::msleep(300);
+            QThread::msleep(isSna ? 900 : 300);
 
             std::vector<Complex> m11 = readParam(QString("S%1%1").arg(pa));
             std::vector<Complex> m21 = readParam(QString("S%1%2").arg(pb).arg(pa));   // S<pb><pa>

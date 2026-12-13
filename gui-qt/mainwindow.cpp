@@ -18,11 +18,13 @@
 #include <QLocale>
 #include <QFile>
 #include <QTextStream>
+#include <QTcpSocket>
 #include <algorithm>
 
 // The UI is bilingual. Choose the language from the system locale once at startup; no .qm files
 // are needed, so the folder deployment stays self-contained.
 static bool g_english = false;
+static bool g_headless = false;
 static void initLanguage()
 {
     g_english = (QLocale::system().language() != QLocale::Chinese);
@@ -30,6 +32,40 @@ static void initLanguage()
 static QString T(const char *zh, const char *en)
 {
     return QString::fromUtf8(g_english ? en : zh);
+}
+
+// A SNA answers :SENS<n>:SWE:POIN? only for channels that exist, which is the reliable way to find
+// them (PAR:CAT lists only channels that have traces). The probe deliberately uses its own short
+// socket connection: a query to a missing channel gets no reply, and letting that time out on the
+// VXI-11 session used by the calibration leaves later queries empty.
+static QList<int> probeSnaChannels(const QString &host, quint16 port)
+{
+    QList<int> found;
+    QTcpSocket sock;
+    sock.connectToHost(host, port);
+    if (!sock.waitForConnected(1500))
+        return found;
+    for (int ch = 1; ch <= 8; ch++) {
+        const QByteArray req = QString(":SENS%1:SWE:POIN?\n").arg(ch).toLatin1();
+        if (sock.write(req) != req.size() || !sock.waitForBytesWritten(1000))
+            break;
+        QByteArray line;
+        while (!line.contains('\n')) {
+            if (!sock.waitForReadyRead(800))
+                break;
+            line += sock.readAll();
+        }
+        if (!line.contains('\n')) {
+            if (found.isEmpty()) continue;   // channel 1 missing: keep looking, otherwise stop
+            break;                           // channels are contiguous
+        }
+        if (line.trimmed().toInt() > 0)
+            found << ch;
+        else if (!found.isEmpty())
+            break;
+    }
+    sock.abort();
+    return found;
 }
 
 MainWindow::MainWindow(QWidget *parent)
@@ -79,9 +115,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     updateRunEnabled();
 
-    // Read the instrument's own settings as soon as the window is up.
-    QTimer::singleShot(200, this, SLOT(readInstrumentSettings()));
-    QTimer::singleShot(400, this, SLOT(pollLibreCal()));
+    // Read the instrument's own settings as soon as the window is up. In headless mode the caller
+    // drives the read itself; a timer firing on top of that would open a second SCPI session in the
+    // middle of the run and corrupt the plan.
+    if (!g_headless) {
+        QTimer::singleShot(200, this, SLOT(readInstrumentSettings()));
+        QTimer::singleShot(400, this, SLOT(pollLibreCal()));
+    }
 }
 
 MainWindow::~MainWindow()
@@ -96,6 +136,11 @@ void MainWindow::setHost(const QString &host)
     // Only pre-fill the address: the startup timer performs the read, so an unreachable instrument
     // cannot delay the window from appearing.
     ui->edHost->setText(host);
+}
+
+void MainWindow::setHeadless(bool on)
+{
+    g_headless = on;
 }
 
 void MainWindow::setAutoConfirm(bool on)
@@ -247,8 +292,20 @@ void MainWindow::readInstrumentSettings()
     QMap<int, QVector<int> > chanPorts;
     int activeChan = 1;
     if (isSna) {
-        // The trace catalogue is a flat list of "CHnTRm" followed by the S-parameter, so the pairs
-        // give both the channel and the ports it measures.
+        // PAR:CAT only lists channels that have traces, so a second channel without traces would be
+        // missed (measured: with CH1 active and no CH2 traces, only CH1 appears). Probe the sense
+        // tree on a separate connection instead: an existing channel answers, a missing one stays
+        // silent.
+        QSet<int> chans;
+        foreach (int ch, probeSnaChannels(ui->edHost->text().trimmed(), (quint16)ui->spPort->value()))
+            chans.insert(ch);
+        activeChan = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
+        if (activeChan < 1) activeChan = 1;
+        chans.insert(activeChan);
+        if (chans.isEmpty()) chans.insert(1);
+
+        // Ports per channel come from that channel's traces ("CH1TR1,S11"); a channel without traces
+        // still measures S11.
         QMap<int, QVector<int> > portsOf;
         QString cat = scpi.query(":CALC:PAR:CAT?");
         cat.remove('"');
@@ -262,7 +319,7 @@ void MainWindow::readInstrumentSettings()
             while (i < tr.size() && tr.at(i).isDigit()) { digits += tr.at(i); i++; }
             if (digits.isEmpty()) continue;
             const int ch = digits.toInt();
-            portsOf[ch];                       // record that the channel exists
+            portsOf[ch];
             if (sp.size() == 3 && sp.at(0) == 'S') {
                 const int a = sp.at(1).digitValue();
                 const int b = sp.at(2).digitValue();
@@ -270,14 +327,11 @@ void MainWindow::readInstrumentSettings()
                 if (b > 0 && !portsOf[ch].contains(b)) portsOf[ch] << b;
             }
         }
-        activeChan = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
-        if (activeChan < 1) activeChan = 1;
-        portsOf[activeChan];                   // a channel without traces still measures S11
-        for (QMap<int, QVector<int> >::iterator it = portsOf.begin(); it != portsOf.end(); ++it) {
-            QVector<int> p = it.value();
+        foreach (int ch, chans) {
+            QVector<int> p = portsOf.value(ch);
             if (p.isEmpty()) p << 1;
             std::sort(p.begin(), p.end());
-            chanPorts[it.key()] = p;
+            chanPorts[ch] = p;
         }
     } else {
         // The ENA exposes one channel through the plain sense tree; the ports come from the traces
@@ -306,7 +360,7 @@ void MainWindow::readInstrumentSettings()
     const int nports = scpi.query("SERV:PORT:COUN?").toInt();
     instrumentPorts = nports > 0 ? nports : 4;
 
-    // ---- build the plan and describe it ----
+    // ---- build the plan; each channel keeps its own sweep ----
     plan.clear();
     QStringList desc;
     int base = 0;
@@ -321,32 +375,28 @@ void MainWindow::readInstrumentSettings()
         for (int a = 0; a < job.ports.size(); a++)
             for (int b = a + 1; b < job.ports.size(); b++)
                 base += 1;                            // one through per pair
+
+        // Each channel has its own sweep, so the points and bandwidth belong to the channel rather
+        // than to the instrument as a whole.
+        const QString chp = QString(":SENS%1").arg(job.channel);
+        job.points = scpi.query(chp + ":SWE:POIN?").toInt();
+        job.ifbw = (int)scpi.query(chp + ":BAND:RES?").toDouble();
+        job.startHz = scpi.query(chp + ":FREQ:STAR?").toDouble();
+        job.stopHz = scpi.query(chp + ":FREQ:STOP?").toDouble();
         plan << job;
 
         QStringList ps;
         foreach (int p, job.ports) ps << QString::number(p);
-        desc << QString("CH%1: %2 %3").arg(job.channel)
-                .arg(T("端口", "ports")).arg(ps.join(","));
+        desc << QString("CH%1: %2 %3 · %4 %5 · IFBW %6 Hz · %7-%8 GHz")
+                .arg(job.channel)
+                .arg(T("端口", "ports")).arg(ps.join(","))
+                .arg(job.points).arg(T("点", "pts"))
+                .arg(job.ifbw)
+                .arg(job.startHz / 1e9, 0, 'f', 3)
+                .arg(job.stopHz / 1e9, 0, 'f', 3);
     }
 
-    // Each channel's own sweep is what will be calibrated; report it and use it as-is.
-    QStringList sweepDesc;
-    for (int i = 0; i < plan.size(); i++) {
-        const QString chp = QString(":SENS%1").arg(plan[i].channel);
-        const int pts = scpi.query(chp + ":SWE:POIN?").toInt();
-        const double lo = scpi.query(chp + ":FREQ:STAR?").toDouble();
-        const double hi = scpi.query(chp + ":FREQ:STOP?").toDouble();
-        sweepDesc << QString("CH%1: %2 %3, %4-%5 GHz")
-                     .arg(plan[i].channel).arg(pts).arg(T("点", "pts"))
-                     .arg(lo / 1e9, 0, 'f', 3).arg(hi / 1e9, 0, 'f', 3);
-        if (i == 0) instrumentPoints = pts;
-    }
-    const int probeChan = plan.isEmpty() ? 1 : plan[0].channel;
-    const int ifbw0 = (int)scpi.query(QString(":SENS%1").arg(probeChan) + ":BAND:RES?").toDouble();
-    instrumentIfbw = ifbw0;
-
-    ui->lblPlan->setText(desc.join("    ")
-                         + (sweepDesc.isEmpty() ? QString() : "\n" + sweepDesc.join("    ")));
+    ui->lblPlan->setText(desc.join("\n"));
     ui->lblPlan->setToolTip(T("这些项目由仪器当前状态自动决定，运行时全部校准",
                               "These items follow the instrument's current state and are all "
                               "calibrated in one run"));
@@ -358,22 +408,20 @@ void MainWindow::readInstrumentSettings()
     QString model = idn.split(',').value(1);
     if (model.isEmpty()) model = T("未知", "unknown");
     setWindowTitle(T("LibreCAL 电子校准 · %1", "LibreCAL Electronic Calibration · %1").arg(model));
-    ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 %5 · IFBW %6 Hz · %7 · %8")
+    // The sweep is per channel, so it is shown next to each channel instead of here.
+    ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 · %5")
                             .arg(model)
                             .arg(nports > 0 ? QString::number(nports) : QString("?"))
                             .arg(T("端口", "ports"))
-                            .arg(instrumentPoints > 0 ? QString::number(instrumentPoints) : QString("?"))
-                            .arg(T("点", "points"))
-                            .arg(ifbw0 > 0 ? QString::number(ifbw0) : QString("?"))
                             .arg(transport)
                             .arg(T("%1 个通道", "%1 channel(s)").arg(plan.size())));
-    ui->lblVnaInfo->setToolTip(T("点数与 IFBW 是仪器当前设置；校准不会修改它们",
-                                 "Point count and IFBW are the instrument's current settings; "
-                                 "calibration does not modify them"));
+    ui->lblVnaInfo->setToolTip(T("点数与 IFBW 属于每个通道，显示在下方「校准项目」里",
+                                 "Point count and IFBW belong to each channel; they are shown "
+                                 "under \"Calibration items\""));
 
     onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",
-                        "Instrument settings read: %1 channel(s), %2 calibration item(s)")
-                      .arg(plan.size()).arg(base));
+            "Instrument settings read: %1 channel(s), %2 calibration item(s)")
+          .arg(plan.size()).arg(base));
     foreach (const QString &d, desc)
         onLog("  " + d);
 
@@ -416,24 +464,31 @@ void MainWindow::startCalibration()
 {
     if (workerThread || chainRunning) return;
     if (plan.isEmpty()) {
-        QMessageBox::warning(this, T("校准项目", "Calibration items"),
-                             T("没有检测到需要校准的项目，请先点「读取仪器设置」。",
-                               "No calibration items detected. Press \"Read instrument settings\" first."));
+        const QString m = T("没有检测到需要校准的项目，请先点「读取仪器设置」。",
+                            "No calibration items detected. Press \"Read instrument settings\" first.");
+        if (autoConfirm) { onLog("ERROR: " + m); return; }
+        QMessageBox::warning(this, T("校准项目", "Calibration items"), m);
         return;
     }
     if (!ui->chkAllowUnstable->isChecked() && !tempStable) {
-        QMessageBox::warning(this, "LibreCAL",
-                             T("LibreCAL 温度尚未稳定，建议等待稳定后再校准。\n"
-                               "若要强制校准，请勾选「温度未稳定也允许校准」。",
-                               "LibreCAL temperature is not stable yet; please wait before "
-                               "calibrating.\nTo calibrate anyway, check \"Allow calibration "
-                               "before temperature stabilizes\"."));
-        return;
+        const QString m = T("LibreCAL 温度尚未稳定，建议等待稳定后再校准。",
+                            "LibreCAL temperature is not stable yet.");
+        if (autoConfirm) { onLog("WARNING: " + m); }
+        else {
+            QMessageBox::warning(this, "LibreCAL",
+                                 T("LibreCAL 温度尚未稳定，建议等待稳定后再校准。\n"
+                                   "若要强制校准，请勾选「温度未稳定也允许校准」。",
+                                   "LibreCAL temperature is not stable yet; please wait before "
+                                   "calibrating.\nTo calibrate anyway, check \"Allow calibration "
+                                   "before temperature stabilizes\"."));
+            return;
+        }
     }
     if (ui->cbSerial->currentText().isEmpty()) {
-        QMessageBox::warning(this, "LibreCAL",
-                             T("没有可用的串口，请检查 LibreCAL 是否已插入。",
-                               "No serial port available. Check that LibreCAL is connected."));
+        const QString m = T("没有可用的串口，请检查 LibreCAL 是否已插入。",
+                            "No serial port available. Check that LibreCAL is connected.");
+        if (autoConfirm) { onLog("ERROR: " + m); return; }
+        QMessageBox::warning(this, "LibreCAL", m);
         return;
     }
     // Several channels are calibrated one after another; make sure that is what the operator wants.
@@ -459,6 +514,7 @@ void MainWindow::startCalibration()
     ui->lblResult->setStyleSheet("");
     planIndex = 0;
     chainRunning = true;
+    onLog(T("开始校准 %1 个通道", "Starting calibration of %1 channel(s)").arg(plan.size()));
     startChannel(0);
 }
 

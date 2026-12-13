@@ -57,6 +57,8 @@ int main(int argc, char *argv[])
         return vxiSelfTest(args, out);
     }
 
+    const bool headless = args.contains("--dump-plan") || args.contains("--run-plan");
+    MainWindow::setHeadless(headless);
     MainWindow w;
     // --host <ip> pre-selects the instrument, so a shortcut can target a specific analyzer.
     const int h = args.indexOf("--host");
@@ -89,7 +91,7 @@ int main(int argc, char *argv[])
         if (QCheckBox *allow = w.findChild<QCheckBox *>("chkAllowUnstable"))
             allow->setChecked(true);
         QMetaObject::invokeMethod(&w, "readInstrumentSettings", Qt::DirectConnection);
-        QTimer::singleShot(50, &w, SLOT(startCalibration()));
+        QMetaObject::invokeMethod(&w, "startCalibration", Qt::DirectConnection);
         QTimer *poll = new QTimer(&w);
         poll->setInterval(500);
         QObject::connect(poll, &QTimer::timeout, [&w, poll]() {
