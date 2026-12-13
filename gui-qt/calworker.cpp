@@ -306,6 +306,84 @@ void CalWorker::run()
     };
 
     int step = cfg.stepOffset;
+
+    // ---- does this channel measure reflection at all? ----
+    // A channel set up for transmission only (S21 in the analyzer's measurement menu) answers a
+    // reflection query with a single invalid value. Such a channel cannot take a 2-port SOLT
+    // calibration, but a response (thru) calibration needs only S21 and is what the analyzer itself
+    // offers for this case.
+    {
+        std::vector<Complex> probeR = readParam(QString("S%1%1").arg(ports[0]));
+        const bool haveReflection = ((int)probeR.size() == cfgPoints);
+
+        if (!haveReflection && ports.size() >= 2) {
+            const int pa = ports[0], pb = ports[1];
+            std::vector<Complex> probeT = readParam(QString("S%1%2").arg(pb).arg(pa));
+            if ((int)probeT.size() != cfgPoints) {
+                emit error(QString("port %1: the channel measures neither S%2%2 nor S%3%2, so nothing "
+                                   "can be calibrated here")
+                           .arg(pa).arg(pa).arg(pb));
+                emit finished(false, "channel measures no usable S-parameter");
+                return;
+            }
+            emit log(QString("channel measures no reflection; running a response (thru) "
+                             "calibration from port %1 to port %2").arg(pa).arg(pb));
+
+            // The reflection steps cannot be measured on this channel; mark them so the table is
+            // honest, then use the through row.
+            for (int i = 0; i < (int)ports.size() * 3; i++)
+                emit stepDone(step + i, false);
+            const int thruStep = step + (int)ports.size() * 3;
+            emit stepStart(thruStep);
+
+            for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
+            cal.setPort(pa, "THROUGH", pb);
+            QThread::msleep(isSna ? 900 : 300);
+            std::vector<Complex> m21 = readParam(QString("S%1%2").arg(pb).arg(pa));
+
+            CoeffTable tt = cal.coefficients(cfg.coefficientSet,
+                                             SerialCal::coefficientName("THROUGH", pa, pb));
+            std::vector<Complex> s21 = interpCoeff(tt, freqs, 1);
+            if ((int)m21.size() != cfgPoints || (int)s21.size() != cfgPoints) {
+                emit error(QString("response calibration: measured %1 points, reference %2")
+                           .arg(m21.size()).arg(s21.size()));
+                emit finished(false, "response calibration data incomplete");
+                return;
+            }
+
+            // The analyzer divides by ET for a response calibration: verified on the hardware that
+            // writing ET = measured/reference makes the corrected S21 equal the reference.
+            std::vector<Complex> et(m21.size());
+            for (size_t i = 0; i < m21.size(); i++)
+                et[i] = (std::abs(s21[i]) > 1e-12) ? (m21[i] / s21[i]) : Complex(1, 0);
+
+            scpi.write(chp + ":CORR:STAT 0");
+            scpi.write(QString("%1:CORR:COEF:METH:THRU %2,%3").arg(chp).arg(pb).arg(pa));
+            QThread::msleep(200);
+            scpi.write(coefficientCommand("ET", pb, pa, et, chan));
+            scpi.write(chp + ":CORR:COEF:SAVE");
+            QThread::msleep(800);
+            scpi.query("*OPC?");
+            scpi.write(chp + ":CORR:STAT 1");
+            emit log(QString("  ET %1->%2 = %3 (%4 points)")
+                     .arg(pa).arg(pb).arg(et.front().real(), 0, 'f', 6).arg(et.size()));
+            emit stepDone(thruStep, true);
+
+            // Verify: measure the through again and compare with the reference.
+            QThread::msleep(isSna ? 900 : 300);
+            std::vector<Complex> check = readParam(QString("S%1%2").arg(pb).arg(pa));
+            double worstR = 0.0;
+            for (size_t i = 0; i < check.size() && i < s21.size(); i++)
+                worstR = std::max(worstR, std::abs(check[i] - s21[i]));
+            emit log(QString("  response calibration worst |dS21| = %1").arg(worstR, 0, 'f', 5));
+            stateGuard.completed = true;
+            emit finished(true, QString("response (thru) calibration %1->%2 over %3 points, "
+                                        "worst error %4")
+                                 .arg(pa).arg(pb).arg(cfgPoints).arg(worstR, 0, 'f', 5));
+            return;
+        }
+    }
+
     std::map<std::string, std::vector<Complex> > raw;
     std::map<std::pair<int,int>, std::vector<Complex> > thruTruth;
     PortTerms terms;
