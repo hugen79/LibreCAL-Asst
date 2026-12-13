@@ -314,6 +314,31 @@ void CalWorker::run()
     // offers for this case.
     {
         std::vector<Complex> probeR = readParam(QString("S%1%1").arg(ports[0]));
+
+        // A channel that is not sweeping returns the same sample forever, which makes every standard
+        // look identical and the calibration meaningless. Two samples a second apart that are
+        // bit-identical mean the data is frozen (measured on this unit: channels without a trace, or
+        // while the analyzer holds the channel). Such a channel is reported and skipped so the other
+        // channels still get calibrated.
+        {
+            QThread::msleep(isSna ? 1200 : 250);
+            std::vector<Complex> again = readParam(QString("S%1%1").arg(ports[0]));
+            if (!probeR.empty() && probeR.size() == again.size() && probeR.front() == again.front()) {
+                const QString why = QString("channel %1 data is not updating (the same value %2 twice); "
+                                            "show a trace for this channel or start its sweep, then "
+                                            "recalibrate")
+                                    .arg(chan).arg(std::abs(probeR.front()), 0, 'f', 6);
+                emit error(why);
+                for (int i = 0; i < (int)ports.size() * 3; i++)
+                    emit stepDone(step + i, false);
+                for (size_t a = 0; a < ports.size(); a++)
+                    for (size_t b = a + 1; b < ports.size(); b++)
+                        emit stepDone(step + (int)ports.size() * 3, false);
+                emit finished(true, QString("channel %1 skipped: data not updating").arg(chan));
+                return;
+            }
+        }
+
         const bool haveReflection = ((int)probeR.size() == cfgPoints);
 
         if (!haveReflection && ports.size() >= 2) {
