@@ -105,6 +105,52 @@ class SNA:
         except Exception as exc:
             raise ScpiError(f'cannot determine the port count: {exc}') from exc
 
+    def channels(self) -> list[int]:
+        """Measurement channels that currently exist.
+
+        The SNA has no "how many channels" query — ``:SERV:CHAN:COUN?`` answers the upper limit
+        (256). The trace catalogue does name its channel (``"CH1TR1,S11,CH2TR1,S21"``), so the
+        channels in use are the distinct ``CHn`` prefixes, plus the active channel in case it has no
+        traces yet.
+        """
+        chans = set()
+        try:
+            cat = self.query(':CALC:PAR:CAT?')
+        except Exception:
+            cat = ''
+        for token in cat.replace('"', '').split(','):
+            token = token.strip().upper()
+            if token.startswith('CH'):
+                digits = ''
+                for ch in token[2:]:
+                    if ch.isdigit():
+                        digits += ch
+                    else:
+                        break
+                if digits:
+                    chans.add(int(digits))
+        try:
+            active = int(float(self.query(':SERV:CHAN:ACTIVE?')))
+            if active > 0:
+                chans.add(active)
+        except Exception:
+            pass
+        return sorted(chans)
+
+    def require_single_channel(self) -> None:
+        """Refuse to calibrate a multi-channel setup.
+
+        Each channel carries its own sweep, and the coefficient arrays are tied to one sweep, so a
+        calibration written from this software would only be correct for one of them.
+        """
+        chans = self.channels()
+        if len(chans) > 1:
+            raise ScpiError(
+                'the SNA has %d measurement channels (%s). Each channel can have its own sweep, and '
+                'the calibration coefficients belong to one sweep, so calibration is refused. '
+                'Delete the extra channels or switch to a single-channel setup and try again.'
+                % (len(chans), ', '.join(str(c) for c in chans)))
+
     def setup_traces(self, traces=None) -> None:
         """No-op on the SNA.
 

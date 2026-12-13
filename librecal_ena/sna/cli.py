@@ -76,6 +76,13 @@ def cmd_calibrate(args) -> int:
     vna = SNA(args.resource)
     cal = LibreCAL.open(args.librecal)
     try:
+        # Refuse a multi-channel analyzer before touching anything: one calibration cannot describe
+        # several channels with different sweeps.
+        try:
+            vna.require_single_channel()
+        except Exception as exc:
+            print('REFUSED:', exc)
+            return 1
         res = calibrate(vna, cal, source, ports=ports, points=args.points, ifbw=args.ifbw)
     finally:
         vna.close()

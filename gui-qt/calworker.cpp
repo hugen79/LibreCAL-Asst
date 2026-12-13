@@ -6,6 +6,7 @@
 #include "solver.h"
 
 #include <QThread>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -159,6 +160,40 @@ void CalWorker::run()
     if (isSna)
         emit log("instrument dialect: Siglent SNA (reads address the S-parameter directly)");
     if (checkStop()) return;
+
+    // A SNA can hold several measurement channels, each with its own sweep. The coefficient arrays
+    // belong to one sweep, so a calibration written here could only be right for one channel:
+    // refuse rather than silently produce something wrong.
+    if (isSna) {
+        QSet<int> chans;
+        QString cat = scpi.query(":CALC:PAR:CAT?");
+        cat.remove('"');
+        foreach (const QString &tokRaw, cat.split(',', QString::SkipEmptyParts)) {
+            const QString tok = tokRaw.trimmed().toUpper();
+            if (!tok.startsWith("CH")) continue;
+            QString digits;
+            for (int i = 2; i < tok.size() && tok.at(i).isDigit(); i++)
+                digits += tok.at(i);
+            if (!digits.isEmpty()) chans.insert(digits.toInt());
+        }
+        const int active = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
+        if (active > 0) chans.insert(active);
+        if (chans.size() > 1) {
+            QStringList names;
+            QList<int> sorted = chans.toList();
+            std::sort(sorted.begin(), sorted.end());
+            foreach (int c, sorted) names << QString::number(c);
+            emit error(QString("the SNA has %1 measurement channels (%2). Each channel can have its "
+                               "own sweep, and the calibration coefficients belong to one sweep, so "
+                               "calibration is refused. Delete the extra channels or switch to a "
+                               "single-channel setup and try again.")
+                       .arg(chans.size()).arg(names.join(",")));
+            emit finished(false, "multi-channel analyzer: calibration refused");
+            return;
+        }
+        if (chans.size() == 1)
+            emit log(QString("SNA channel: %1").arg(chans.values().first()));
+    }
 
     // Capture the analyzer's sweep state now, before any of it is changed.
     const SavedInstrumentState originalState = saveInstrumentState(scpi, isSna);

@@ -67,6 +67,24 @@ SNA 本身的原始精度已经不错，校准把读数进一步拉向真值。
 * 命令头支持缩写（`SENS`/`CORR`/`COEF`/`METH` 均可），全拼与缩写都能用。
 * 扫描点数与数组长度绑定，改点数会让系数失效。
 
+## 多通道时拒绝校准
+
+SNA 支持多个测量通道（手册里 `:SENSe{[1]-256}`，上限 256），**每个通道可以有各自独立的频率扫描**。
+系数数组是绑定到某一个扫描的，所以多通道配置下写进去的校准只对其中一个通道成立——软件因此
+**直接拒绝**，而不是生成一个看起来成功、实际不可用的校准。
+
+通道数是推导出来的，因为手册里没有"当前通道数"查询（`:SERVice:CHANnel:COUNt?` 返回的是**上限**
+256）：取 `:CALC:PAR:CAT?` 里出现的不同 `CHn` 前缀，再并上 `:SERVice:CHANnel:ACTive?` 报告的
+当前通道（防止某个通道刚建好还没有迹线）。
+
+```
+ERROR: the SNA has 2 measurement channels (1,2). Each channel can have its own sweep, and the
+calibration coefficients belong to one sweep, so calibration is refused. Delete the extra
+channels or switch to a single-channel setup and try again.
+```
+
+单通道时日志会打印一行 `SNA channel: 1`，便于确认。
+
 ## 只连接了一个端口时
 
 如果仪器上只有一个端口可用（或 LibreCAL 只接到一个端口），却选择校准两个端口，第二个端口会失败。
