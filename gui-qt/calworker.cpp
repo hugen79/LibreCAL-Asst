@@ -641,6 +641,18 @@ void CalWorker::run()
     QThread::msleep(800);
     scpi.query("*OPC?");
     scpi.write(chp + ":CORR:STAT 1");
+    // One channel carries one calibration type: measured on this unit, a transmission term written
+    // alongside SOLT1 is stored but NOT applied (corrected S21 stayed at the raw value). Say so when
+    // this channel also measures a transmission path, so nobody assumes it was corrected.
+    if (okPorts.size() == 1) {
+        const int p = okPorts[0];
+        const int other = (p == 1) ? 2 : 1;
+        const QString txy = scpi.query(QString("%1:DATA:CORR? S%2%3").arg(chp).arg(other).arg(p));
+        if (txy.count(',') + 1 == 2 * cfgPoints)
+            emit log(QString("  note: this channel also measures S%1%2, which a 1-port calibration "
+                             "cannot correct; give the transmission path its own channel to have it "
+                             "calibrated (response/thru).").arg(other).arg(p));
+    }
     emit log(QString("  %1 coefficient arrays written").arg(arrays));
 
     // ---------- verify ----------
