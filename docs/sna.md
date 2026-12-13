@@ -67,6 +67,28 @@ SNA 本身的原始精度已经不错，校准把读数进一步拉向真值。
 * 命令头支持缩写（`SENS`/`CORR`/`COEF`/`METH` 均可），全拼与缩写都能用。
 * 扫描点数与数组长度绑定，改点数会让系数失效。
 
+## 只连接了一个端口时
+
+如果仪器上只有一个端口可用（或 LibreCAL 只接到一个端口），却选择校准两个端口，第二个端口会失败。
+这台 SNA 没有可查询的"端口启用"状态（手册里只有硬件端口数 `:SERVice:PORT:COUNt?`），
+所以软件是在测量时判断的：
+
+**三个标准件的读数完全相同，就说明模块没有在切换该端口。** 实测 port 2 未连接时，
+OPEN / SHORT / LOAD 都读到 1.0103，而正常时应分别是 1.01 / −0.71 / 0.07。
+
+软件会因此立即中止（不再盲目重试），并给出：
+
+```
+ERROR: port 2: OPEN, SHORT and LOAD all read 1.0103 — the LibreCAL is not switching this port.
+Check that the module is connected to it and that the port is enabled on the instrument,
+then recalibrate with only the ports that are actually connected.
+```
+
+中止发生在写入系数之前，仪器原有校准不受影响（实测失败后 `CORR:STAT`、触发源、连续扫描均恢复原值）。
+
+正确做法是只勾选实际接好的端口。界面默认会根据仪器当前测量的 S 参数推导端口，通常已经是对的；
+手动多选时会在端口栏右侧给出警告。
+
 ## 已知现象
 
 校准结束后 `:SYST:ERR?` 偶尔留有一条 `-200,"Execution error"`。逐项排查未发现对应命令

@@ -267,6 +267,13 @@ void CalWorker::run()
                 else if (refl[si] == "SHORT") plausible = mag > 0.55;
                 else plausible = mag < 0.35;
                 if (plausible) break;
+                // If the reading is identical to the previous standard it is not a settling problem:
+                // the module is not switching this port at all, so retrying only wastes time.
+                if (si > 0 && std::abs(meas[si].front() - meas[si - 1].front()) < 0.005) {
+                    emit log(QString("    |S|=%1 is unchanged from %2 — port %3 is not switching")
+                             .arg(mag, 0, 'f', 4).arg(refl[si - 1]).arg(port));
+                    break;
+                }
                 emit log(QString("    |S|=%1 does not look like %2, retry %3")
                          .arg(mag, 0, 'f', 4).arg(refl[si]).arg(retry + 1));
                 QThread::msleep(1500);
@@ -280,6 +287,27 @@ void CalWorker::run()
             emit log(QString("    |S| = %1").arg(std::abs(meas[si].front()), 0, 'f', 4));
             emit stepDone(step++, true);
         }
+
+        // A port that the module is not actually connected to reads the same value for every
+        // standard: nothing is switching, so the reflection never changes. Detect that here and say
+        // so plainly, instead of letting the per-standard checks grind through retries and then
+        // report an opaque "solve failed".
+        {
+            const double d01 = std::abs(meas[0].front() - meas[1].front());
+            const double d12 = std::abs(meas[1].front() - meas[2].front());
+            const double d02 = std::abs(meas[0].front() - meas[2].front());
+            const double spread = std::max(std::max(d01, d12), d02);
+            if (spread < 0.02) {
+                emit error(QString("port %1: OPEN, SHORT and LOAD all read %2 — the LibreCAL is not "
+                                   "switching this port. Check that the module is connected to it "
+                                   "and that the port is enabled on the instrument, then recalibrate "
+                                   "with only the ports that are actually connected.")
+                           .arg(port).arg(std::abs(meas[0].front()), 0, 'f', 4));
+                emit finished(false, QString("port %1 does not respond to the calibration standards").arg(port));
+                return;
+            }
+        }
+
         // truth for this port
         CoeffTable tOpen  = cal.coefficients(cfg.coefficientSet, SerialCal::coefficientName("OPEN", port, 0));
         CoeffTable tShort = cal.coefficients(cfg.coefficientSet, SerialCal::coefficientName("SHORT", port, 0));
