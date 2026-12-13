@@ -25,7 +25,7 @@ struct SavedInstrumentState {
 
 // Every sense command is issued with an explicit channel index. On the SNA an un-indexed ":SENS:"
 // addresses channel 1 while ":CALC:DATA:XAXIS?" follows the *active* channel, so mixing the two
-// would pair one channel's point count with another's frequency grid 閳?a silently wrong calibration.
+// would pair one channel's point count with another's frequency grid 闁?a silently wrong calibration.
 static QString sensPath(int chan) { return QString(":SENS%1").arg(chan); }
 
 static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna, int chan)
@@ -162,6 +162,13 @@ void CalWorker::run()
     }
     emit log(QString("VNA via %1").arg(scpi.modeName()));
     const QString idn = scpi.query("*IDN?");
+    if (idn.trimmed().isEmpty()) {
+        // A link that accepted the TCP/VXI connection but answers nothing is not usable; continuing
+        // would calibrate against a zero-point sweep.
+        emit error("the instrument did not answer *IDN?; check the connection and try again");
+        emit finished(false, "instrument did not identify itself");
+        return;
+    }
     // The Siglent SNA5000X answers the same SCPI for most of what a calibration needs, but differs in
     // two places: :SENS:DATA:CORR? honours its argument (so the trace need not be re-defined) and
     // there is no :SENS:CORR:TYPE query at all.
@@ -171,34 +178,14 @@ void CalWorker::run()
         emit log("instrument dialect: Siglent SNA (reads address the S-parameter directly)");
     if (checkStop()) return;
 
-    // A SNA can hold several measurement channels, each with its own sweep. The coefficients belong
-    // to one sweep, so only one channel can be calibrated: the active one. The GUI asks the operator
-    // to confirm that this is the intended channel; here it is logged and used from then on.
+    // A SNA can hold several measurement channels, each with its own sweep and its own coefficient
+    // arrays (verified: writing ED=0.5 to CH1 and ED=0.25 to CH2 leaves both intact, and the
+    // correction switch is per channel). The GUI therefore calibrates every channel in turn, one
+    // worker per channel; cfg.channel names the one this worker owns.
     int chan = 1;
     if (isSna) {
-        QSet<int> chans;
-        QString cat = scpi.query(":CALC:PAR:CAT?");
-        cat.remove('"');
-        foreach (const QString &tokRaw, cat.split(',', QString::SkipEmptyParts)) {
-            const QString tok = tokRaw.trimmed().toUpper();
-            if (!tok.startsWith("CH")) continue;
-            QString digits;
-            for (int i = 2; i < tok.size() && tok.at(i).isDigit(); i++)
-                digits += tok.at(i);
-            if (!digits.isEmpty()) chans.insert(digits.toInt());
-        }
         const int active = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
-        if (active > 0) chans.insert(active);
-        chan = (active > 0) ? active : 1;
-
-        if (chans.size() > 1) {
-            QStringList names;
-            QList<int> sorted = chans.toList();
-            std::sort(sorted.begin(), sorted.end());
-            foreach (int c, sorted) names << QString::number(c);
-            emit log(QString("the SNA has %1 measurement channels (%2); only the active channel %3 "
-                             "is calibrated").arg(chans.size()).arg(names.join(",")).arg(chan));
-        }
+        chan = (cfg.channel > 0) ? cfg.channel : ((active > 0) ? active : 1);
         emit log(QString("SNA channel %1: %2 points, %3-%4 GHz")
                  .arg(chan)
                  .arg(scpi.query(QString(":SENS%1:SWE:POIN?").arg(chan)).toInt())
@@ -248,10 +235,10 @@ void CalWorker::run()
     // Only the settings needed for raw measurement are changed; StateGuard restores them all.
     scpi.write(chp + ":CORR:STAT 0");
     scpi.write(":TRIG:SOUR MAN");
-    // The SNA must be in single-sweep mode: with continuous sweeping TRIG:SING/*OPC? does not wait
-    // for the new sweep, so the read returns the previous standard (measured: 8 of 9 reads stale
-    // on CH2). In single mode the same sequence was correct 9 of 9 with a 40 ms margin.
-    scpi.write(isSna ? ":INIT:CONT 0" : ":INIT:CONT 1");
+    // Continuous sweeping plus TRIG:SING/*OPC? does not wait for the new sweep, so the read can
+    // return the previous standard. A 250 ms margin after the trigger measured 9 of 9 correct here;
+    // single-sweep mode (:INIT:CONT 0) froze the data on this unit and is not used.
+    scpi.write(":INIT:CONT 1");
     QThread::msleep(300);
 
     // ---------- frequency axis ----------
@@ -279,7 +266,7 @@ void CalWorker::run()
         emit log(QString("single-port calibration on port %1 (no through needed)").arg(ports[0]));
 
     // The LibreCAL's FACTORY data has a finite range (9 kHz - 8.5 GHz on this module). Outside it the
-    // reference would have to be extrapolated, which is not a calibration at all, so refuse early 閳?
+    // reference would have to be extrapolated, which is not a calibration at all, so refuse early --
     // before any standard is measured.
     {
         CoeffTable probe = cal.coefficients(cfg.coefficientSet,
@@ -310,43 +297,47 @@ void CalWorker::run()
             scpi.write(QString(":CALC:PAR1:DEF %1").arg(sparam));
         scpi.write("TRIG:SING");
         scpi.query("*OPC?");
-        QThread::msleep(isSna ? 40 : 120);
+        QThread::msleep(isSna ? 250 : 120);
         return toComplex(scpi.query(QString("%1:DATA:CORR? %2").arg(chp, sparam)));
     };
 
-    int step = 0;
+    int step = cfg.stepOffset;
     std::map<std::string, std::vector<Complex> > raw;
     std::map<std::pair<int,int>, std::vector<Complex> > thruTruth;
     PortTerms terms;
-    terms.ports = ports;
     terms.freqs = freqs;
 
     const QStringList refl = QStringList() << "OPEN" << "SHORT" << "LOAD";
+
+    // Ports that actually responded. A port the module is not connected to reads the same value for
+    // every standard; it is skipped and reported, so the remaining ports and the other channels still
+    // get calibrated.
+    std::vector<int> okPorts;
 
     // ---------- reflection standards ----------
     for (size_t pi = 0; pi < ports.size(); pi++) {
         const int port = ports[pi];
         std::vector<Complex> meas[3];
-        for (int si = 0; si < 3; si++) {
+        bool portUsable = true;
+        int stepsTaken = 0;
+        for (int si = 0; si < 3 && portUsable; si++) {
             if (checkStop()) return;
-            emit stepStart(step);
+            emit stepStart(step + stepsTaken);
             emit log(QString("  P%1 %2 ...").arg(port).arg(refl[si]));
             for (int q = 1; q <= 4; q++) if (q != port) cal.setPort(q, "NONE");
             cal.setPort(port, refl[si]);
             // The relay reports its new state within ~2 ms and the sweep that follows takes ~330 ms.
-            // 300 ms is enough; the amplitude check and retries below remain as the safety net.
             QThread::msleep(300);
             meas[si] = readParam(QString("S%1%1").arg(port));
             // Check the length before touching the data: a channel that does not measure this
             // parameter answers with a single invalid value, and indexing an empty vector is
             // undefined behaviour (it hung the worker instead of reporting the problem).
             if ((int)meas[si].size() != cfgPoints) {
-                emit error(QString("P%1 %2: got %3 points instead of %4 — the active channel does "
-                                   "not measure S%1%1. Add that measurement on the instrument (or "
-                                   "choose a channel that has it) and try again.")
+                emit error(QString("P%1 %2: got %3 points instead of %4; this channel does not "
+                                   "measure S%1%1 -- skipping port %1")
                            .arg(port).arg(refl[si]).arg(meas[si].size()).arg(cfgPoints));
-                emit finished(false, QString("port %1: S%1%1 is not measured on this channel").arg(port));
-                return;
+                portUsable = false;
+                break;
             }
             for (int retry = 0; retry < 6; retry++) {
                 const double mag = std::abs(meas[si].front());
@@ -366,35 +357,38 @@ void CalWorker::run()
                          .arg(mag, 0, 'f', 4).arg(refl[si]).arg(retry + 1));
                 QThread::msleep(1500);
                 meas[si] = readParam(QString("S%1%1").arg(port));
-                if ((int)meas[si].size() != cfgPoints) break;
+                if ((int)meas[si].size() != cfgPoints) { portUsable = false; break; }
             }
-            if ((int)meas[si].size() != cfgPoints) {
-                emit error(QString("P%1 %2: got %3 points").arg(port).arg(refl[si]).arg(meas[si].size()));
-                emit finished(false, "short trace");
-                return;
-            }
+            if (!portUsable) break;
             emit log(QString("    |S| = %1").arg(std::abs(meas[si].front()), 0, 'f', 4));
-            emit stepDone(step++, true);
+            emit stepDone(step + stepsTaken, true);
+            stepsTaken++;
         }
 
-        // A port that the module is not actually connected to reads the same value for every
-        // standard: nothing is switching, so the reflection never changes. Detect that here and say
-        // so plainly, instead of letting the per-standard checks grind through retries and then
-        // report an opaque "solve failed".
-        {
+        // A port the module is not connected to reads the same value for every standard.
+        if (portUsable && stepsTaken == 3) {
             const double d01 = std::abs(meas[0].front() - meas[1].front());
             const double d12 = std::abs(meas[1].front() - meas[2].front());
             const double d02 = std::abs(meas[0].front() - meas[2].front());
             const double spread = std::max(std::max(d01, d12), d02);
             if (spread < 0.02) {
-                emit error(QString("port %1: OPEN, SHORT and LOAD all read %2 閳?the LibreCAL is not "
-                                   "switching this port. Check that the module is connected to it "
-                                   "and that the port is enabled on the instrument, then recalibrate "
-                                   "with only the ports that are actually connected.")
+                emit error(QString("port %1: OPEN, SHORT and LOAD all read %2 -- the LibreCAL is not "
+                                   "switching this port, so it is skipped. Check that the module is "
+                                   "connected to it and that the port is enabled on the instrument.")
                            .arg(port).arg(std::abs(meas[0].front()), 0, 'f', 4));
-                emit finished(false, QString("port %1 does not respond to the calibration standards").arg(port));
-                return;
+                portUsable = false;
             }
+        }
+
+        if (!portUsable) {
+            // The steps of this port that were not measured stay marked as failed.
+            while (stepsTaken < 3) {
+                emit stepDone(step + stepsTaken, false);
+                stepsTaken++;
+            }
+            step += 3;
+            emit log(QString("  port %1 skipped").arg(port));
+            continue;
         }
 
         // truth for this port
@@ -418,13 +412,28 @@ void CalWorker::run()
         emit log(QString("  P%1 solved: ED=%2 ES=%3 ER=%4").arg(port)
                  .arg(ed.front().real(), 0, 'f', 4).arg(es.front().real(), 0, 'f', 4)
                  .arg(er.front().real(), 0, 'f', 4));
+        okPorts.push_back(port);
+        step += 3;
     }
 
+    if (okPorts.empty()) {
+        emit error("no port responded to the calibration standards; nothing was calibrated");
+        emit finished(false, "no usable port on this channel");
+        return;
+    }
+    if (okPorts.size() < ports.size()) {
+        QStringList kept;
+        foreach (int p, okPorts) kept << QString::number(p);
+        emit log(QString("  only port(s) %1 responded; the others are skipped").arg(kept.join(",")));
+    }
+    // Everything below works on the ports that responded.
+    terms.ports = okPorts;
+
     // ---------- through pairs ----------
-    for (size_t a = 0; a < ports.size(); a++) {
-        for (size_t b = a + 1; b < ports.size(); b++) {
+    for (size_t a = 0; a < okPorts.size(); a++) {
+        for (size_t b = a + 1; b < okPorts.size(); b++) {
             if (checkStop()) return;
-            const int pa = ports[a], pb = ports[b];
+            const int pa = okPorts[a], pb = okPorts[b];
             emit stepStart(step);
             emit log(QString("  THRU %1-%2 ...").arg(pa).arg(pb));
             for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
@@ -495,23 +504,25 @@ void CalWorker::run()
 
     // ---------- write coefficients ----------
     emit log("writing coefficients ...");
+    QStringList okList;
+    foreach (int p, okPorts) okList << QString::number(p);
     scpi.write(chp + ":CORR:STAT 0");
     scpi.write(QString("%1:CORR:COEF:METH:SOLT%2 %3")
-               .arg(chp).arg(ports.size()).arg(cfg.ports));
+               .arg(chp).arg(okPorts.size()).arg(okList.join(",")));
     QThread::msleep(200);
 
     int arrays = 0;
-    for (size_t i = 0; i < ports.size(); i++) {
-        const int p = ports[i];
+    for (size_t i = 0; i < okPorts.size(); i++) {
+        const int p = okPorts[i];
         scpi.write(coefficientCommand("ED", p, p, terms.ed[p], chan));
         scpi.write(coefficientCommand("ES", p, p, terms.es[p], chan));
         scpi.write(coefficientCommand("ER", p, p, terms.er[p], chan));
         arrays += 3;
     }
-    for (size_t i = 0; i < ports.size(); i++) {
-        for (size_t j = 0; j < ports.size(); j++) {
+    for (size_t i = 0; i < okPorts.size(); i++) {
+        for (size_t j = 0; j < okPorts.size(); j++) {
             if (i == j) continue;
-            const int r = ports[i], s = ports[j];
+            const int r = okPorts[i], s = okPorts[j];
             scpi.write(coefficientCommand("EL", r, s, terms.el[r][s], chan));
             scpi.write(coefficientCommand("ET", r, s, terms.et[r][s], chan));
             scpi.write(coefficientCommand("EX", r, s, terms.ex[r][s], chan));
@@ -535,10 +546,10 @@ void CalWorker::run()
         emit log("verifying ...");
     }
 
-    if (doVerify && singlePort) {
+    if (doVerify && okPorts.size() == 1) {
         // No through exists for one port: re-measure each reflection standard with correction on
         // and compare against its FACTORY value.
-        const int p = ports[0];
+        const int p = okPorts[0];
         for (int si = 0; si < 3; si++) {
             if (checkStop()) return;
             for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
@@ -555,10 +566,10 @@ void CalWorker::run()
             emit log(QString("  P%1 %2 worst |dS11| = %3").arg(p).arg(refl[si]).arg(localWorst, 0, 'f', 5));
         }
     } else if (doVerify) {
-        for (size_t a = 0; a < ports.size(); a++) {
-            for (size_t b = a + 1; b < ports.size(); b++) {
+        for (size_t a = 0; a < okPorts.size(); a++) {
+            for (size_t b = a + 1; b < okPorts.size(); b++) {
                 if (checkStop()) return;
-                const int pa = ports[a], pb = ports[b];
+                const int pa = okPorts[a], pb = okPorts[b];
                 for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
                 cal.setPort(pa, "THROUGH", pb);
                 QThread::msleep(800);
@@ -596,8 +607,9 @@ void CalWorker::run()
 
     if (doVerify)
         emit finished(true, QString("%1-port calibration over %2 points, worst error %3")
-                             .arg(ports.size()).arg(cfgPoints).arg(worst, 0, 'f', 5));
+                             .arg(okPorts.size()).arg(cfgPoints).arg(worst, 0, 'f', 5));
     else
         emit finished(true, QString("%1-port calibration over %2 points (verification skipped)")
-                             .arg(ports.size()).arg(cfgPoints));
+                             .arg(okPorts.size()).arg(cfgPoints));
 }
+

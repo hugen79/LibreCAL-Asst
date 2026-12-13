@@ -3,6 +3,7 @@
 
 #include <QMainWindow>
 #include <QVector>
+#include <QString>
 
 namespace Ui { class MainWindow; }
 class CalWorker;
@@ -17,13 +18,14 @@ public:
     explicit MainWindow(QWidget *parent = 0);
     ~MainWindow();
     void setHost(const QString &host);   // pre-fill the instrument address (--host)
+    QString planText() const;            // the detected calibration plan (--dump-plan)
+    void setAutoConfirm(bool on);        // skip the dialogs (--run-plan, automated runs)
+    bool isBusy() const;
 
 private slots:
     void refreshPorts();
     void readInstrumentSettings();
     void pollLibreCal();
-    void onPortSelectionChanged();
-    void onAllowUnstableToggled(bool);
     void rebuildSteps();
     void startCalibration();
     void stopCalibration();
@@ -32,15 +34,22 @@ private slots:
     void onStepDone(int index, bool ok);
     void onFinished(bool ok, const QString &message);
     void onError(const QString &msg);
+    void updateRunEnabled();
 
 protected:
     void closeEvent(QCloseEvent *event);
 
 private:
-    QVector<int> selectedPorts() const;
-    QString portListString() const;
-    void updateRunEnabled();
+    // One entry per channel that will be calibrated, in the order they run.
+    struct ChannelJob {
+        int channel;
+        QVector<int> ports;
+        int stepBase;        // first row of this channel in the steps table
+    };
+
     void applyUiLanguage();
+    void startChannel(int index);        // launch the worker for plan[index]
+    QString planSummary() const;
 
     Ui::MainWindow *ui;
     CalWorker *worker;
@@ -52,10 +61,10 @@ private:
     int instrumentPorts;      // how many ports the instrument reports
     int instrumentPoints;     // point count reported by the instrument (read-only)
     int instrumentIfbw;       // IFBW reported by the instrument (read-only)
-    QVector<int> measuredPorts;   // ports the instrument was actually measuring when last read
-    int channelCount;         // measurement channels the instrument has (1 unless it is a multi-channel SNA)
-    int activeChannel;        // channel that will be calibrated
-    bool portsInitialised;    // the checkbox default was applied from the instrument
+    QVector<ChannelJob> plan;
+    int planIndex;            // which channel is running now
+    bool chainRunning;        // a multi-channel run is in progress
+    bool autoConfirm;         // suppress dialogs (automated testing)
 };
 
 #endif // MAINWINDOW_H

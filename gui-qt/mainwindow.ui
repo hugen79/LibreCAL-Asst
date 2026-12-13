@@ -42,15 +42,9 @@
     </item>
     <item>
      <widget class="QGroupBox" name="gbPorts">
-      <property name="title"><string>校准端口（可多选；只选一个则执行单端口校准）</string></property>
+      <property name="title"><string>校准项目（自动检测：所有通道与端口，运行时全部校准）</string></property>
       <layout class="QHBoxLayout" name="hlPorts">
-       <item><widget class="QCheckBox" name="chkPort1"><property name="text"><string>端口 1</string></property></widget></item>
-       <item><widget class="QCheckBox" name="chkPort2"><property name="text"><string>端口 2</string></property></widget></item>
-       <item><widget class="QCheckBox" name="chkPort3"><property name="text"><string>端口 3</string></property></widget></item>
-       <item><widget class="QCheckBox" name="chkPort4"><property name="text"><string>端口 4</string></property></widget></item>
-       <item><spacer name="hsPorts"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint"><size><width>40</width><height>20</height></size></property></spacer></item>
-       <item><widget class="QLabel" name="lblPortWarn"><property name="text"><string/></property></widget></item>
-       <item><widget class="QLabel" name="lblPortMode"><property name="text"><string/></property></widget></item>
+       <item><widget class="QLabel" name="lblPlan"><property name="text"><string>读取仪器设置后显示</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
       </layout>
      </widget>
     </item>

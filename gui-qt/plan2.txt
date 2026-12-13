@@ -1,0 +1,5 @@
+CH1: 端口 1,2    CH2: 端口 1
+CH1: 201 点, 0.000-8.500 GHz    CH2: 201 点, 0.000-6.000 GHz
+items=10 channels=2
+  CH1 ports=1,2 stepBase=0
+  CH2 ports=1 stepBase=7

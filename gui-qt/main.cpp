@@ -1,7 +1,9 @@
 #include "mainwindow.h"
 #include "vxi11.h"
 #include <QApplication>
+#include <QCheckBox>
 #include <QIcon>
+#include <QTimer>
 #include <QStringList>
 #include <QTextStream>
 #include <QFile>
@@ -60,6 +62,43 @@ int main(int argc, char *argv[])
     const int h = args.indexOf("--host");
     if (h >= 0 && h + 1 < args.size())
         w.setHost(args.at(h + 1));
+
+    if (args.contains("--dump-plan")) {
+        // Diagnostic: read the instrument, print the detected calibration plan and exit. Useful to
+        // check what a multi-channel instrument will be asked to calibrate.
+        QMetaObject::invokeMethod(&w, "readInstrumentSettings", Qt::DirectConnection);
+        const QString text = w.planText();
+        int li = args.indexOf("--log");
+        if (li >= 0 && li + 1 < args.size()) {
+            QFile f(args.at(li + 1));
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                QTextStream ts(&f);
+                ts << text << "\n";
+            }
+        }
+        attachParentConsole();
+        QTextStream out(stdout);
+        out << text << "\n";
+        return 0;
+    }
+
+    if (args.contains("--run-plan")) {
+        // Headless run of exactly what the Start button does, including the per-channel chain.
+        w.setAutoConfirm(true);
+        // The temperature gate would otherwise wait for a click; an automated run accepts it.
+        if (QCheckBox *allow = w.findChild<QCheckBox *>("chkAllowUnstable"))
+            allow->setChecked(true);
+        QMetaObject::invokeMethod(&w, "readInstrumentSettings", Qt::DirectConnection);
+        QTimer::singleShot(50, &w, SLOT(startCalibration()));
+        QTimer *poll = new QTimer(&w);
+        poll->setInterval(500);
+        QObject::connect(poll, &QTimer::timeout, [&w, poll]() {
+            if (!w.isBusy()) { poll->stop(); QCoreApplication::quit(); }
+        });
+        poll->start();
+        return a.exec();
+    }
+
     w.show();
     return a.exec();
 }

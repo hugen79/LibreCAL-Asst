@@ -14,8 +14,10 @@
 #include <QTableWidgetItem>
 #include <QCheckBox>
 #include <QSet>
-#include <QLocale>
 #include <QSettings>
+#include <QLocale>
+#include <QFile>
+#include <QTextStream>
 #include <algorithm>
 
 // The UI is bilingual. Choose the language from the system locale once at startup; no .qm files
@@ -33,15 +35,15 @@ static QString T(const char *zh, const char *en)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
       tempTimer(0), vnaReady(false), calReady(false), tempStable(false),
-      instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0), channelCount(1),
-      activeChannel(1), portsInitialised(false)
+      instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0),
+      planIndex(0), chainRunning(false), autoConfirm(false)
 {
     initLanguage();                  // system locale -> Chinese or English UI
     ui->setupUi(this);
     applyUiLanguage();               // replace the Chinese strings baked into the .ui file
 
-    // Remember the instrument address between runs; the .ui default (127.0.0.1) is only the first-run
-    // fallback.
+    // Remember the instrument address between runs; the .ui default (127.0.0.1) is only the
+    // first-run fallback.
     {
         QSettings s;
         const QString saved = s.value("vna/host").toString();
@@ -53,11 +55,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     ui->twSteps->setColumnCount(4);
     ui->twSteps->setHorizontalHeaderLabels(
-        QStringList() << "#" << T("标准件", "Standard") << T("连接", "Connection")
+        QStringList() << "#" << T("校准项目", "Item") << T("连接", "Connection")
                       << T("状态", "Status"));
     ui->twSteps->setColumnWidth(0, 50);
-    ui->twSteps->setColumnWidth(1, 170);
-    ui->twSteps->setColumnWidth(2, 260);
+    ui->twSteps->setColumnWidth(1, 190);
+    ui->twSteps->setColumnWidth(2, 250);
     ui->twSteps->setColumnWidth(3, 90);
     ui->twSteps->verticalHeader()->setVisible(false);
     ui->twSteps->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -67,11 +69,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->btnReadVna, SIGNAL(clicked()), this, SLOT(readInstrumentSettings()));
     connect(ui->btnRun, SIGNAL(clicked()), this, SLOT(startCalibration()));
     connect(ui->btnStop, SIGNAL(clicked()), this, SLOT(stopCalibration()));
-    connect(ui->chkPort1, SIGNAL(toggled(bool)), this, SLOT(onPortSelectionChanged()));
-    connect(ui->chkPort2, SIGNAL(toggled(bool)), this, SLOT(onPortSelectionChanged()));
-    connect(ui->chkPort3, SIGNAL(toggled(bool)), this, SLOT(onPortSelectionChanged()));
-    connect(ui->chkPort4, SIGNAL(toggled(bool)), this, SLOT(onPortSelectionChanged()));
-    connect(ui->chkAllowUnstable, SIGNAL(toggled(bool)), this, SLOT(onAllowUnstableToggled(bool)));
+    connect(ui->chkAllowUnstable, SIGNAL(toggled(bool)), this, SLOT(updateRunEnabled()));
 
     // LibreCAL temperature is polled so the indicator reflects the module's real state.
     tempTimer = new QTimer(this);
@@ -79,8 +77,6 @@ MainWindow::MainWindow(QWidget *parent)
     connect(tempTimer, SIGNAL(timeout()), this, SLOT(pollLibreCal()));
     tempTimer->start();
 
-    onPortSelectionChanged();
-    rebuildSteps();
     updateRunEnabled();
 
     // Read the instrument's own settings as soon as the window is up.
@@ -102,6 +98,30 @@ void MainWindow::setHost(const QString &host)
     ui->edHost->setText(host);
 }
 
+void MainWindow::setAutoConfirm(bool on)
+{
+    autoConfirm = on;
+}
+
+bool MainWindow::isBusy() const
+{
+    return chainRunning || workerThread != 0;
+}
+
+QString MainWindow::planText() const
+{
+    QStringList out;
+    out << ui->lblPlan->text();
+    out << QString("items=%1 channels=%2").arg(ui->twSteps->rowCount()).arg(plan.size());
+    for (int i = 0; i < plan.size(); i++) {
+        QStringList ps;
+        foreach (int p, plan[i].ports) ps << QString::number(p);
+        out << QString("  CH%1 ports=%2 stepBase=%3")
+               .arg(plan[i].channel).arg(ps.join(",")).arg(plan[i].stepBase);
+    }
+    return out.join("\n");
+}
+
 void MainWindow::applyUiLanguage()
 {
     if (!g_english) return;           // the .ui file is already Chinese
@@ -120,18 +140,16 @@ void MainWindow::applyUiLanguage()
     ui->lCoef->setText("Coefficient set");
     ui->btnRefresh->setText("Refresh ports");
 
-    ui->gbPorts->setTitle("Calibration ports (multiple allowed; one port runs a 1-port calibration)");
-    ui->chkPort1->setText("Port 1");
-    ui->chkPort2->setText("Port 2");
-    ui->chkPort3->setText("Port 3");
-    ui->chkPort4->setText("Port 4");
+    ui->gbPorts->setTitle("Calibration items (detected automatically: every channel and port, "
+                          "all calibrated in one run)");
+    ui->lblPlan->setText("Read the instrument settings to list them");
 
     ui->chkAllowUnstable->setText("Allow calibration before temperature stabilizes");
     ui->chkVerify->setText("Verify calibration");
     ui->btnRun->setText("Start calibration");
     ui->btnStop->setText("Stop");
 
-    ui->gbSteps->setTitle("Measurement steps");
+    ui->gbSteps->setTitle("Calibration steps");
     ui->gbLog->setTitle("Run log");
 }
 
@@ -147,85 +165,13 @@ void MainWindow::refreshPorts()
     updateRunEnabled();
 }
 
-QVector<int> MainWindow::selectedPorts() const
-{
-    QVector<int> out;
-    if (ui->chkPort1->isChecked()) out << 1;
-    if (ui->chkPort2->isChecked()) out << 2;
-    if (ui->chkPort3->isChecked()) out << 3;
-    if (ui->chkPort4->isChecked()) out << 4;
-    return out;
-}
-
-QString MainWindow::portListString() const
-{
-    QStringList s;
-    foreach (int p, selectedPorts()) s << QString::number(p);
-    return s.join(",");
-}
-
-void MainWindow::onPortSelectionChanged()
-{
-    const QVector<int> p = selectedPorts();
-    QString mode;
-    if (p.isEmpty()) mode = T("未选择端口", "No port selected");
-    else if (p.size() == 1) mode = T("单端口校准（仅端口 %1）", "1-port calibration (port %1 only)").arg(p.first());
-    else mode = T("%1 端口校准", "%1-port calibration").arg(p.size());
-    ui->lblPortMode->setText(mode);
-
-    // Warn when the selected set differs from the ports the instrument is measuring: the calibration
-    // declares its own port set, and a narrower re-declaration afterwards clears the extra arrays, so
-    // the instrument's displayed state will not be put back.
-    QVector<int> sortedA = measuredPorts, sortedB = p;
-    std::sort(sortedA.begin(), sortedA.end());
-    std::sort(sortedB.begin(), sortedB.end());
-    const bool differs = !measuredPorts.isEmpty() && (sortedA != sortedB);
-    if (!measuredPorts.isEmpty()) {
-        QStringList a, b;
-        foreach (int x, sortedA) a << QString::number(x);
-        foreach (int x, sortedB) b << QString::number(x);
-        ui->teLog->append(T("端口检查：仪器=%1 选中=%2 %3", "Port check: instrument=%1 selected=%2 %3")
-                          .arg(a.join(","), b.isEmpty() ? T("无", "none") : b.join(","))
-                          .arg(differs ? T("→ 将改变仪器端口状态", "-> will change instrument ports")
-                                       : T("→ 一致", "-> match")));
-    }
-    if (differs) {
-        QStringList a, b;
-        foreach (int x, measuredPorts) a << QString::number(x);
-        foreach (int x, p) b << QString::number(x);
-        ui->lblPortWarn->setText(T("⚠ 与仪器当前端口 %1 不一致：校准后会改变仪器端口状态",
-                                   "! Ports differ from the instrument's %1: calibration will change its port state")
-                                 .arg(a.join(",")));
-        ui->lblPortWarn->setToolTip(
-            T("仪器正在测量端口 %1，本次勾选的是 %2。\n"
-              "校准完成后仪器会显示本次校准的端口，无法自动还原为 %1"
-              "（收窄校准类型会清除多余的系数数组）。",
-              "The instrument is measuring ports %1; selected: %2.\n"
-              "After calibration it will show the calibrated ports and cannot automatically return "
-              "to %1 (narrowing the calibration type clears extra coefficient arrays).")
-            .arg(a.join(","), b.isEmpty() ? T("无", "none") : b.join(",")));
-        ui->lblPortWarn->setStyleSheet("color:#d29922; font-weight:bold;");
-    } else {
-        ui->lblPortWarn->setText("");
-        ui->lblPortWarn->setToolTip("");
-    }
-
-    rebuildSteps();
-    updateRunEnabled();
-}
-
-void MainWindow::onAllowUnstableToggled(bool)
-{
-    updateRunEnabled();
-}
-
 void MainWindow::updateRunEnabled()
 {
-    const QVector<int> p = selectedPorts();
     const bool running = (workerThread != 0);
     // LibreVNA blocks the start while the module is warming up, unless the operator opts in.
     const bool tempOk = tempStable || ui->chkAllowUnstable->isChecked();
-    ui->btnRun->setEnabled(!running && !p.isEmpty() && calReady && tempOk);
+    ui->btnRun->setEnabled(!running && !plan.isEmpty() && calReady && tempOk);
+    ui->btnStop->setEnabled(running || chainRunning);
 
     if (!calReady) ui->lblTemp->setText(T("LibreCAL 未检测到", "LibreCAL not detected"));
     else if (tempStable) ui->lblTemp->setText(T("LibreCAL 温度稳定", "LibreCAL temperature stable"));
@@ -252,12 +198,24 @@ void MainWindow::pollLibreCal()
     tempStable = stable;
     QString text;
     if (t >= 0) text = QString("%1 °C · %2").arg(t, 0, 'f', 1)
-                          .arg(stable ? T("温度稳定", "stable") : T("升温中，建议等待", "warming up, please wait"));
+                          .arg(stable ? T("温度稳定", "stable")
+                                      : T("升温中，建议等待", "warming up, please wait"));
     else text = stable ? T("温度稳定", "stable") : T("升温中，建议等待", "warming up, please wait");
     ui->lblTemp->setText(text);
     ui->lblTemp->setStyleSheet(stable ? "color:#3fb950; font-weight:bold;"
                                       : "color:#d29922; font-weight:bold;");
     updateRunEnabled();
+}
+
+QString MainWindow::planSummary() const
+{
+    QStringList lines;
+    foreach (const ChannelJob &j, plan) {
+        QStringList ps;
+        foreach (int p, j.ports) ps << QString::number(p);
+        lines << QString("CH%1 · %2 %3").arg(j.channel).arg(T("端口", "ports")).arg(ps.join(","));
+    }
+    return lines.join("\n");
 }
 
 void MainWindow::readInstrumentSettings()
@@ -272,8 +230,8 @@ void MainWindow::readInstrumentSettings()
                           ui->edVxi->text().trimmed(), (quint16)ui->spPort->value(), 3000)) {
         ui->lblVnaInfo->setText(T("连接失败", "Connection failed"));
         vnaReady = false;
-        // Drop the stale port information so the mismatch warning cannot be based on old data.
-        measuredPorts.clear();
+        plan.clear();
+        rebuildSteps();
         updateRunEnabled();
         return;
     }
@@ -284,151 +242,170 @@ void MainWindow::readInstrumentSettings()
         QSettings s;
         s.setValue("vna/host", ui->edHost->text().trimmed());
     }
-    // Which measurement channels exist, and which one is active. A SNA can hold several, each with
-    // its own sweep; only the active channel can be calibrated, so it is what the fields describe.
-    int nchan = 1;
-    int chan = 1;
+
+    // ---- which channels exist and which ports each one measures ----
+    QMap<int, QVector<int> > chanPorts;
+    int activeChan = 1;
     if (isSna) {
-        QSet<int> chans;
+        // The trace catalogue is a flat list of "CHnTRm" followed by the S-parameter, so the pairs
+        // give both the channel and the ports it measures.
+        QMap<int, QVector<int> > portsOf;
         QString cat = scpi.query(":CALC:PAR:CAT?");
         cat.remove('"');
-        foreach (const QString &tokRaw, cat.split(',', QString::SkipEmptyParts)) {
-            const QString tok = tokRaw.trimmed().toUpper();
-            if (!tok.startsWith("CH")) continue;
+        const QStringList flat = cat.split(',', QString::SkipEmptyParts);
+        for (int k = 0; k + 1 < flat.size(); k += 2) {
+            const QString tr = flat.at(k).trimmed().toUpper();
+            const QString sp = flat.at(k + 1).trimmed().toUpper();
+            if (!tr.startsWith("CH")) continue;
             QString digits;
-            for (int i = 2; i < tok.size() && tok.at(i).isDigit(); i++)
-                digits += tok.at(i);
-            if (!digits.isEmpty()) chans.insert(digits.toInt());
+            int i = 2;
+            while (i < tr.size() && tr.at(i).isDigit()) { digits += tr.at(i); i++; }
+            if (digits.isEmpty()) continue;
+            const int ch = digits.toInt();
+            portsOf[ch];                       // record that the channel exists
+            if (sp.size() == 3 && sp.at(0) == 'S') {
+                const int a = sp.at(1).digitValue();
+                const int b = sp.at(2).digitValue();
+                if (a > 0 && !portsOf[ch].contains(a)) portsOf[ch] << a;
+                if (b > 0 && !portsOf[ch].contains(b)) portsOf[ch] << b;
+            }
         }
-        const int act = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
-        if (act > 0) { chans.insert(act); chan = act; }
-        nchan = qMax(1, chans.size());
-    }
-    channelCount = nchan;
-    activeChannel = chan;
-    const QString chp = QString(":SENS%1").arg(chan);
-
-    const int points = scpi.query(chp + ":SWE:POIN?").toInt();
-    const int ifbw = (int)scpi.query(chp + ":BAND:RES?").toDouble();
-    const int nports = scpi.query("SERV:PORT:COUN?").toInt();
-
-    // Which ports is the instrument actually measuring? Derive it from the trace parameters: an
-    // S21 trace means ports 1 and 2 are in use, so defaulting the calibration to that set keeps the
-    // run as short as the measurement itself. Read before anything changes PAR1.
-    QSet<int> measured;
-    {
+        activeChan = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
+        if (activeChan < 1) activeChan = 1;
+        portsOf[activeChan];                   // a channel without traces still measures S11
+        for (QMap<int, QVector<int> >::iterator it = portsOf.begin(); it != portsOf.end(); ++it) {
+            QVector<int> p = it.value();
+            if (p.isEmpty()) p << 1;
+            std::sort(p.begin(), p.end());
+            chanPorts[it.key()] = p;
+        }
+    } else {
+        // The ENA exposes one channel through the plain sense tree; the ports come from the traces
+        // of that channel (plus whatever the declared calibration type names).
+        QVector<int> p;
         const int ntraces = qMax(1, scpi.query(":CALC:PAR:COUN?").toInt());
         for (int i = 1; i <= ntraces && i <= 4; i++) {
             const QString def = scpi.query(QString(":CALC:PAR%1:DEF?").arg(i)).trimmed().toUpper();
             if (def.size() == 3 && def.at(0) == 'S') {
                 const int a = def.at(1).digitValue();
                 const int b = def.at(2).digitValue();
-                if (a > 0) measured.insert(a);
-                if (b > 0) measured.insert(b);
+                if (a > 0 && !p.contains(a)) p << a;
+                if (b > 0 && !p.contains(b)) p << b;
             }
         }
-    }
-    // Ports the instrument currently declares as calibrated are also in use. The Siglent SNA has no
-    // such query (the header is rejected), so it is skipped there rather than stalling on a timeout.
-    if (!isSna) {
-        const QStringList parts = scpi.query(":SENS1:CORR:TYPE1?")
-                                  .split(',', QString::SkipEmptyParts);
+        const QStringList parts = scpi.query(":SENS1:CORR:TYPE1?").split(',', QString::SkipEmptyParts);
         for (int i = 1; i < parts.size(); i++) {
-            const int p = parts.at(i).toInt();
-            if (p > 0) measured.insert(p);
+            const int q = parts.at(i).toInt();
+            if (q > 0 && !p.contains(q)) p << q;
         }
+        if (p.isEmpty()) p << 1;
+        std::sort(p.begin(), p.end());
+        chanPorts[1] = p;
     }
 
-    // Take the transport name before closing: close() resets the mode to "not connected".
+    const int nports = scpi.query("SERV:PORT:COUN?").toInt();
+    instrumentPorts = nports > 0 ? nports : 4;
+
+    // ---- build the plan and describe it ----
+    plan.clear();
+    QStringList desc;
+    int base = 0;
+    for (QMap<int, QVector<int> >::iterator it = chanPorts.begin(); it != chanPorts.end(); ++it) {
+        ChannelJob job;
+        job.channel = it.key();
+        foreach (int p, it.value())
+            if (p >= 1 && p <= instrumentPorts) job.ports << p;
+        if (job.ports.isEmpty()) job.ports << 1;
+        job.stepBase = base;
+        base += job.ports.size() * 3;                 // OPEN / SHORT / LOAD per port
+        for (int a = 0; a < job.ports.size(); a++)
+            for (int b = a + 1; b < job.ports.size(); b++)
+                base += 1;                            // one through per pair
+        plan << job;
+
+        QStringList ps;
+        foreach (int p, job.ports) ps << QString::number(p);
+        desc << QString("CH%1: %2 %3").arg(job.channel)
+                .arg(T("端口", "ports")).arg(ps.join(","));
+    }
+
+    // Each channel's own sweep is what will be calibrated; report it and use it as-is.
+    QStringList sweepDesc;
+    for (int i = 0; i < plan.size(); i++) {
+        const QString chp = QString(":SENS%1").arg(plan[i].channel);
+        const int pts = scpi.query(chp + ":SWE:POIN?").toInt();
+        const double lo = scpi.query(chp + ":FREQ:STAR?").toDouble();
+        const double hi = scpi.query(chp + ":FREQ:STOP?").toDouble();
+        sweepDesc << QString("CH%1: %2 %3, %4-%5 GHz")
+                     .arg(plan[i].channel).arg(pts).arg(T("点", "pts"))
+                     .arg(lo / 1e9, 0, 'f', 3).arg(hi / 1e9, 0, 'f', 3);
+        if (i == 0) instrumentPoints = pts;
+    }
+    const int probeChan = plan.isEmpty() ? 1 : plan[0].channel;
+    const int ifbw0 = (int)scpi.query(QString(":SENS%1").arg(probeChan) + ":BAND:RES?").toDouble();
+    instrumentIfbw = ifbw0;
+
+    ui->lblPlan->setText(desc.join("    ")
+                         + (sweepDesc.isEmpty() ? QString() : "\n" + sweepDesc.join("    ")));
+    ui->lblPlan->setToolTip(T("这些项目由仪器当前状态自动决定，运行时全部校准",
+                              "These items follow the instrument's current state and are all "
+                              "calibrated in one run"));
+
     const QString transport = scpi.modeName();
     scpi.close();
 
     vnaReady = true;
-    // The sweep belongs to the instrument: the calibration reads and reuses it as-is, so the point
-    // count and IFBW are only reported, never edited here.
-    instrumentPoints = points;
-    instrumentIfbw = ifbw;
-    measuredPorts.clear();
-    for (int p = 1; p <= 4; p++)
-        if (measured.contains(p)) measuredPorts << p;
-
     QString model = idn.split(',').value(1);
     if (model.isEmpty()) model = T("未知", "unknown");
-    // Show which analyzer is actually connected, rather than a fixed model name.
     setWindowTitle(T("LibreCAL 电子校准 · %1", "LibreCAL Electronic Calibration · %1").arg(model));
-    ui->lblVnaInfo->setText(QString("%1%8 · %2 %3 · %4 %5 · IFBW %6 Hz · %7")
+    ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 %5 · IFBW %6 Hz · %7 · %8")
                             .arg(model)
                             .arg(nports > 0 ? QString::number(nports) : QString("?"))
                             .arg(T("端口", "ports"))
-                            .arg(points > 0 ? QString::number(points) : QString("?"))
+                            .arg(instrumentPoints > 0 ? QString::number(instrumentPoints) : QString("?"))
                             .arg(T("点", "points"))
-                            .arg(ifbw > 0 ? QString::number(ifbw) : QString("?"))
+                            .arg(ifbw0 > 0 ? QString::number(ifbw0) : QString("?"))
                             .arg(transport)
-                            .arg(nchan > 1 ? T(" CH%1/%2", " CH%1 of %2")
-                                             .arg(chan).arg(nchan) : QString()));
+                            .arg(T("%1 个通道", "%1 channel(s)").arg(plan.size())));
     ui->lblVnaInfo->setToolTip(T("点数与 IFBW 是仪器当前设置；校准不会修改它们",
                                  "Point count and IFBW are the instrument's current settings; "
                                  "calibration does not modify them"));
-    ui->teLog->append(T("已读取仪器设置：%1 点，IFBW %2 Hz，%3 端口（%4）",
-                        "Instrument settings read: %1 points, IFBW %2 Hz, %3 ports (%4)")
-                      .arg(points).arg(ifbw).arg(nports).arg(transport));
 
-    // Default the port selection to the ports the instrument is already measuring: calibrating only
-    // those keeps the run as short as the measurement. Falls back to every port it has.
-    //
-    // This is applied once automatically, but the "read instrument settings" button re-applies it:
-    // when the operator has changed the port setup on the instrument, pressing that button is an
-    // explicit request to follow the new state.
-    const bool manual = sender() == ui->btnReadVna;
-    if ((manual || !portsInitialised) && (nports > 0 || !measured.isEmpty())) {
-        instrumentPorts = nports > 0 ? nports : 4;
-        portsInitialised = true;
+    onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",
+                        "Instrument settings read: %1 channel(s), %2 calibration item(s)")
+                      .arg(plan.size()).arg(base));
+    foreach (const QString &d, desc)
+        onLog("  " + d);
 
-        QVector<int> defaults;
-        if (!measured.isEmpty()) {
-            for (int p = 1; p <= 4; p++)
-                if (measured.contains(p)) defaults << p;
-        } else {
-            for (int p = 1; p <= instrumentPorts; p++) defaults << p;
-        }
-
-        ui->chkPort1->setChecked(defaults.contains(1));
-        ui->chkPort2->setChecked(defaults.contains(2));
-        ui->chkPort3->setChecked(defaults.contains(3));
-        ui->chkPort4->setChecked(defaults.contains(4));
-        // Ports the instrument does not have cannot be selected.
-        ui->chkPort3->setEnabled(instrumentPorts >= 3);
-        ui->chkPort4->setEnabled(instrumentPorts >= 4);
-
-        QStringList names;
-        foreach (int p, defaults) names << QString::number(p);
-        ui->teLog->append(T("仪器当前测量端口：%1，已设为校准端口",
-                            "Instrument is measuring ports: %1; set as calibration ports")
-                          .arg(names.isEmpty() ? T("未知", "unknown") : names.join(",")));
-    }
+    rebuildSteps();
     updateRunEnabled();
 }
 
 void MainWindow::rebuildSteps()
 {
-    const QVector<int> ports = selectedPorts();
-    QVector<QStringList> steps;
-    for (int i = 0; i < ports.size(); i++) {
-        foreach (const QString &name, QStringList() << "OPEN" << "SHORT" << "LOAD")
-            steps << (QStringList() << QString("P%1 %2").arg(ports[i]).arg(name)
-                                    << T("端口 %1 接 %2", "Connect %2 to port %1").arg(ports[i]).arg(name));
+    QVector<QStringList> rows;
+    foreach (const ChannelJob &job, plan) {
+        const QString chTag = QString("CH%1 · ").arg(job.channel);
+        for (int i = 0; i < job.ports.size(); i++) {
+            const int p = job.ports[i];
+            foreach (const QString &name, QStringList() << "OPEN" << "SHORT" << "LOAD")
+                rows << (QStringList() << chTag + QString("P%1 %2").arg(p).arg(name)
+                                       << T("通道 %1 端口 %2 接 %3", "CH%1 port %2: %3")
+                                          .arg(job.channel).arg(p).arg(name));
+        }
+        for (int a = 0; a < job.ports.size(); a++)
+            for (int b = a + 1; b < job.ports.size(); b++)
+                rows << (QStringList()
+                         << chTag + QString("THRU %1-%2").arg(job.ports[a]).arg(job.ports[b])
+                         << T("通道 %1 端口 %2↔%3 直通", "CH%1: port %2 to %3 (through)")
+                            .arg(job.channel).arg(job.ports[a]).arg(job.ports[b]));
     }
-    for (int a = 0; a < ports.size(); a++)
-        for (int b = a + 1; b < ports.size(); b++)
-            steps << (QStringList() << QString("THRU %1-%2").arg(ports[a]).arg(ports[b])
-                                    << T("端口 %1↔%2 直通", "Connect port %1 to %2 (through)")
-                                       .arg(ports[a]).arg(ports[b]));
 
-    ui->twSteps->setRowCount(steps.size());
-    for (int i = 0; i < steps.size(); i++) {
+    ui->twSteps->setRowCount(rows.size());
+    for (int i = 0; i < rows.size(); i++) {
         ui->twSteps->setItem(i, 0, new QTableWidgetItem(QString::number(i + 1)));
-        ui->twSteps->setItem(i, 1, new QTableWidgetItem(steps[i][0]));
-        ui->twSteps->setItem(i, 2, new QTableWidgetItem(steps[i][1]));
+        ui->twSteps->setItem(i, 1, new QTableWidgetItem(rows[i][0]));
+        ui->twSteps->setItem(i, 2, new QTableWidgetItem(rows[i][1]));
         QTableWidgetItem *st = new QTableWidgetItem(T("待测量", "Pending"));
         st->setForeground(QColor(154, 167, 180));
         ui->twSteps->setItem(i, 3, st);
@@ -437,45 +414,58 @@ void MainWindow::rebuildSteps()
 
 void MainWindow::startCalibration()
 {
-    if (workerThread) return;
-    const QVector<int> ports = selectedPorts();
-    if (ports.isEmpty()) {
-        QMessageBox::warning(this, T("端口", "Ports"), T("请至少选择一个校准端口。", "Select at least one calibration port."));
+    if (workerThread || chainRunning) return;
+    if (plan.isEmpty()) {
+        QMessageBox::warning(this, T("校准项目", "Calibration items"),
+                             T("没有检测到需要校准的项目，请先点「读取仪器设置」。",
+                               "No calibration items detected. Press \"Read instrument settings\" first."));
         return;
     }
     if (!ui->chkAllowUnstable->isChecked() && !tempStable) {
         QMessageBox::warning(this, "LibreCAL",
                              T("LibreCAL 温度尚未稳定，建议等待稳定后再校准。\n"
                                "若要强制校准，请勾选「温度未稳定也允许校准」。",
-                               "LibreCAL temperature is not stable yet; please wait before calibrating.\n"
-                               "To calibrate anyway, check \"Allow calibration before temperature stabilizes\"."));
+                               "LibreCAL temperature is not stable yet; please wait before "
+                               "calibrating.\nTo calibrate anyway, check \"Allow calibration "
+                               "before temperature stabilizes\"."));
         return;
     }
-    // A multi-channel analyzer can only carry one calibration at a time — the one for its active
-    // channel. Ask before touching anything, so the operator can switch channels if this is wrong.
-    if (channelCount > 1) {
+    if (ui->cbSerial->currentText().isEmpty()) {
+        QMessageBox::warning(this, "LibreCAL",
+                             T("没有可用的串口，请检查 LibreCAL 是否已插入。",
+                               "No serial port available. Check that LibreCAL is connected."));
+        return;
+    }
+    // Several channels are calibrated one after another; make sure that is what the operator wants.
+    if (plan.size() > 1 && !autoConfirm) {
         const QMessageBox::StandardButton answer = QMessageBox::question(
             this, T("多通道仪器", "Multi-channel instrument"),
-            T("该仪器有 %1 个测量通道，软件只能校准**当前激活的通道 %2**"
-              "（%3 点，IFBW %4 Hz）。\n\n"
-              "请确认仪器正显示你要校准的通道，再继续。若不对，请先在仪器上切换通道。",
-              "This instrument has %1 measurement channels. Only the **active channel %2** "
-              "(requested: %3 points, IFBW %4 Hz) can be calibrated.\n\n"
-              "Make sure the instrument is showing the channel you want to calibrate. "
-              "Switch it on the instrument first if it is not.")
-            .arg(channelCount).arg(activeChannel)
-            .arg(instrumentPoints).arg(instrumentIfbw),
-            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+            T("检测到 %1 个测量通道，软件会依次校准：\n\n%2\n\n"
+              "每个通道的扫描与校准数据互相独立。整个过程中不要改动仪器。是否开始？",
+              "This instrument has %1 measurement channels; they will be calibrated in turn:\n\n"
+              "%2\n\nEach channel's sweep and calibration data are independent.\n"
+              "Do not touch the instrument during the run. Start?")
+            .arg(plan.size()).arg(planSummary()),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
         if (answer != QMessageBox::Ok) {
-            ui->teLog->append(T("已取消：请先在仪器上切换到要校准的通道。",
-                                "Cancelled: switch the instrument to the channel you want to calibrate."));
+            onLog(T("已取消。", "Cancelled."));
             return;
         }
     }
+
     rebuildSteps();
     ui->teLog->clear();
     ui->lblResult->setText("");
     ui->lblResult->setStyleSheet("");
+    planIndex = 0;
+    chainRunning = true;
+    startChannel(0);
+}
+
+void MainWindow::startChannel(int index)
+{
+    if (index < 0 || index >= plan.size()) return;
+    const ChannelJob &job = plan[index];
 
     CalWorker::Config cfg;
     cfg.host = ui->edHost->text().trimmed();
@@ -484,20 +474,20 @@ void MainWindow::startCalibration()
     cfg.vxiDevice = ui->edVxi->text().trimmed();
     cfg.serialPort = ui->cbSerial->currentText();
     cfg.coefficientSet = ui->cbCoefSet->currentText();
-    cfg.ports = portListString();
-    // Point count and IFBW are not sent: CalWorker reads and reuses the instrument's own sweep.
+    QStringList ps;
+    foreach (int p, job.ports) ps << QString::number(p);
+    cfg.ports = ps.join(",");
     cfg.points = instrumentPoints;
     cfg.ifbw = instrumentIfbw;
     cfg.startHz = 300000.0;
     cfg.stopHz = 8500000000.0;
     cfg.verify = ui->chkVerify->isChecked();
+    cfg.channel = job.channel;
+    cfg.stepOffset = job.stepBase;
 
-    if (cfg.serialPort.isEmpty()) {
-        QMessageBox::warning(this, "LibreCAL",
-                             T("没有可用的串口，请检查 LibreCAL 是否已插入。",
-                               "No serial port available. Check that LibreCAL is connected."));
-        return;
-    }
+    onLog(T("---- 开始校准 CH%1（端口 %2）----",
+                        "---- calibrating CH%1 (ports %2) ----")
+                      .arg(job.channel).arg(cfg.ports));
 
     workerThread = new QThread(this);
     worker = new CalWorker(cfg);
@@ -511,7 +501,7 @@ void MainWindow::startCalibration()
     connect(worker, SIGNAL(error(QString)), this, SLOT(onError(QString)));
     connect(workerThread, SIGNAL(started()), worker, SLOT(run()));
 
-    ui->btnStop->setEnabled(true);
+    planIndex = index;
     updateRunEnabled();
     workerThread->start();
 }
@@ -526,6 +516,15 @@ void MainWindow::stopCalibration()
 void MainWindow::onLog(const QString &line)
 {
     ui->teLog->append(line);
+    // Automated runs need the log on disk: set LIBRECAL_LOG to a path.
+    const QByteArray path = qgetenv("LIBRECAL_LOG");
+    if (!path.isEmpty()) {
+        QFile f(QString::fromLocal8Bit(path));
+        if (f.open(QIODevice::Append | QIODevice::Text)) {
+            QTextStream ts(&f);
+            ts << line << "\n";
+        }
+    }
 }
 
 void MainWindow::onStepStart(int index)
@@ -553,23 +552,39 @@ void MainWindow::onStepDone(int index, bool ok)
 
 void MainWindow::onFinished(bool ok, const QString &message)
 {
-    ui->btnStop->setEnabled(false);
-    ui->lblResult->setText(ok ? T("校准完成", "Calibration complete") : T("校准失败", "Calibration failed"));
+    if (workerThread) { workerThread->quit(); workerThread = 0; worker = 0; }
+
+    // Move on to the next channel only if this one succeeded; otherwise stop the whole run so the
+    // operator sees exactly where it failed.
+    if (ok && planIndex + 1 < plan.size()) {
+        onLog(T("CH%1 完成：%2", "CH%1 done: %2")
+                          .arg(plan[planIndex].channel).arg(message));
+        // Give the instrument a moment to release the previous link before opening the next one.
+        const int next = planIndex + 1;
+        QTimer::singleShot(800, this, [this, next]() { startChannel(next); });
+        return;
+    }
+
+    chainRunning = false;
+    ui->lblResult->setText(ok ? T("校准完成", "Calibration complete")
+                              : T("校准失败", "Calibration failed"));
     ui->lblResult->setStyleSheet(ok ? "color:#3fb950; font-weight:bold; font-size:15px;"
                                     : "color:#f85149; font-weight:bold; font-size:15px;");
-    ui->teLog->append((ok ? T("校准完成：", "Calibration complete: ") : T("校准失败：", "Calibration failed: ")) + message);
-    if (workerThread) { workerThread->quit(); workerThread = 0; worker = 0; }
+    onLog((ok ? T("校准完成：", "Calibration complete: ")
+                          : T("校准失败：", "Calibration failed: ")) + message);
     updateRunEnabled();
 
-    if (ok)
-        QMessageBox::information(this, T("校准完成", "Calibration complete"), message);
-    else
-        QMessageBox::critical(this, T("校准失败", "Calibration failed"), message);
+    if (!autoConfirm) {
+        if (ok)
+            QMessageBox::information(this, T("校准完成", "Calibration complete"), message);
+        else
+            QMessageBox::critical(this, T("校准失败", "Calibration failed"), message);
+    }
 }
 
 void MainWindow::onError(const QString &msg)
 {
-    ui->teLog->append("ERROR: " + msg);
+    onLog("ERROR: " + msg);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
