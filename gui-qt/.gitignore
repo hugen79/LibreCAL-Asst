@@ -12,3 +12,5 @@ launcher.exe
 launcher_icon.res
 librecal-ena-standalone.exe
 
+*.zip
+
