@@ -1,0 +1,231 @@
+"""
+Siglent SNA5000X series control, with everything the per-point calibration needs.
+
+Verified on a Siglent SNA5026X-E (firmware V1.0.0.2.15.R2), 2 test ports.
+
+Transport is the raw SCPI socket (TCP 5025), which the unit serves out of the box; VXI-11 is also
+available through the portmapper but adds nothing here.
+
+Differences from the E5071C that the driver has to respect:
+
+* ``:SENS:DATA:CORR? <Spar>`` **honours its argument**, unlike the E5071C where the argument is
+  ignored and the selected trace is returned. The trace therefore never needs to be re-defined to
+  read a parameter, so a calibration does not disturb what the operator has on screen.
+* There is **no** ``:SENS:CORR:TYPE<n>?`` (the header is rejected with -113), so the driver cannot
+  ask which calibration the instrument believes it holds. Coefficients are confirmed by reading the
+  arrays back instead.
+* The calibration-type declaration is ``:SENS<ch>:CORR:COEF:METHod:SOLT<n> <ports>``, the same
+  spelling as the ENA family, and ``:CORR:COEF:SAVE`` activates the arrays.
+* ``:SERV:PORT:COUN?`` answers directly (2 on this unit).
+* IF bandwidth is ``:SENS:BAND`` / ``:SENS:BAND:RES`` in Hz, 10 Hz to 3 MHz.
+
+Coefficient import was verified end to end on the hardware: declare the method, write the arrays,
+``:CORR:COEF:SAVE``, then read each array back and compare.
+"""
+from __future__ import annotations
+
+import time
+
+from ..scpi import ScpiError, SocketTransport, VisaTransport
+
+TERMS = ('ED', 'ES', 'ER', 'EL', 'ET', 'EX')
+
+#: Raw SCPI socket, the port the SNA5000X serves by default.
+SOCKET_PORT = 5025
+
+
+class SNA:
+    def __init__(self, resource: str, timeout: float = 15.0):
+        """`resource` is ``socket://<host>[:<port>]`` or a VISA address such as ``TCPIP0::...``."""
+        self.resource = resource
+        if resource.startswith('socket://'):
+            rest = resource[len('socket://'):]
+            host, _, port = rest.partition(':')
+            self.t = SocketTransport(host, int(port) if port else SOCKET_PORT, timeout=timeout)
+        else:
+            self.t = VisaTransport(resource, timeout=timeout)
+
+    # ── plumbing ────────────────────────────────────────────────────────────
+    def write(self, cmd: str, pause: float = 0.05) -> None:
+        self.t.write(cmd)
+        if pause:
+            time.sleep(pause)
+
+    def query(self, cmd: str) -> str:
+        return self.t.query(cmd)
+
+    def close(self) -> None:
+        self.t.close()
+
+    def drain_errors(self, limit: int = 12) -> None:
+        """Empty the error queue, which is read until it reports 0 (the SNA keeps entries around)."""
+        for _ in range(limit):
+            try:
+                e = self.query(':SYST:ERR?')
+            except Exception:
+                return
+            if e.startswith(('0,', '+0')):
+                return
+
+    # ── identity and sweep ──────────────────────────────────────────────────
+    def identify(self) -> str:
+        return self.query('*IDN?')
+
+    def set_sweep(self, points: int, ifbw: int | None = None,
+                  start_hz: int = 100000, stop_hz: int = 8500000000) -> None:
+        self.write(f':SENS:FREQ:STAR {start_hz}')
+        self.write(f':SENS:FREQ:STOP {stop_hz}')
+        self.write(f':SENS:SWE:POIN {points}')
+        if ifbw:
+            self.write(f':SENS:BAND:RES {ifbw}')
+        time.sleep(0.4)
+
+    def sweep_time(self) -> float:
+        return float(self.query(':SENS:SWE:TIME?'))
+
+    def points(self) -> int:
+        return int(float(self.query(':SENS:SWE:POIN?')))
+
+    def ifbw(self) -> int:
+        return int(float(self.query(':SENS:BAND:RES?')))
+
+    def start_hz(self) -> float:
+        return float(self.query(':SENS:FREQ:STAR?'))
+
+    def stop_hz(self) -> float:
+        return float(self.query(':SENS:FREQ:STOP?'))
+
+    def axis(self) -> list[float]:
+        return [float(x) for x in self.query(':CALC:DATA:XAXIS?').split(',') if x.strip()]
+
+    def port_count(self) -> int:
+        """Number of test ports, read from the instrument (2 on the SNA5026X-E)."""
+        try:
+            return int(float(self.query(':SERV:PORT:COUN?')))
+        except Exception as exc:
+            raise ScpiError(f'cannot determine the port count: {exc}') from exc
+
+    def setup_traces(self, traces=None) -> None:
+        """No-op on the SNA.
+
+        Verified on the hardware: ``:SENS:DATA:CORR? <Spar>`` returns a parameter even when no trace
+        for it is defined (with a single S22 trace on screen, all four parameters read back fine).
+        Nothing therefore needs to be created, and a calibration leaves the operator's display
+        exactly as it was.
+        """
+
+    # ── measurement ─────────────────────────────────────────────────────────
+    def single_sweep(self, sweep_s: float | None = None) -> None:
+        """Trigger one blocking sweep."""
+        st = sweep_s if sweep_s is not None else self.sweep_time()
+        self.write('TRIG:SING', pause=0)
+        self.query('*OPC?')
+        # A sweep that is still settling shows up as a short trace; callers retry.
+
+    def read_param(self, sparam: str, sweep_s: float | None = None, retries: int = 3) -> list[complex]:
+        """Read one S-parameter (corrected or raw, following the correction switch).
+
+        The SNA honours the query argument, so the selected trace is left alone.
+        """
+        expect = self.points()
+        for attempt in range(retries + 1):
+            self.single_sweep(sweep_s)
+            txt = self.query(f':SENS:DATA:CORR? {sparam}')
+            v = [float(x) for x in txt.split(',') if x.strip()]
+            if len(v) == 2 * expect:
+                return [complex(v[2 * i], v[2 * i + 1]) for i in range(expect)]
+            if attempt == retries:
+                raise RuntimeError(f'{sparam}: got {len(v) // 2} points, expected {expect}')
+            time.sleep(0.2)
+        raise AssertionError('unreachable')
+
+    def read_raw(self, sparam: str, sweep_s: float | None = None) -> list[complex]:
+        """Read one S-parameter with correction bypassed."""
+        expect = self.points()
+        txt = self.query(f':SENS:DATA:RAWD? {sparam}')
+        v = [float(x) for x in txt.split(',') if x.strip()]
+        if len(v) != 2 * expect:
+            raise RuntimeError(f'{sparam}: got {len(v) // 2} points, expected {expect}')
+        return [complex(v[2 * i], v[2 * i + 1]) for i in range(expect)]
+
+    # ── correction state ────────────────────────────────────────────────────
+    def correction_on(self) -> bool:
+        return self.query(':SENS1:CORR:STAT?').strip() == '1'
+
+    def set_correction(self, on: bool) -> None:
+        self.write(f':SENS1:CORR:STAT {1 if on else 0}')
+        time.sleep(0.2)
+
+    def correction_type(self, trace: int = 1) -> str:
+        """Not available on this model: the TYPE query is rejected, so this raises.
+
+        Kept for interface parity with the E5071C driver; callers must not depend on it.
+        """
+        raise ScpiError('the SNA5000X has no :SENS:CORR:TYPE query')
+
+    def clear_calibration(self) -> None:
+        self.write(':SENS1:CORR:CLEAR', pause=0.2)
+
+    # ── coefficient arrays ──────────────────────────────────────────────────
+    def declare_method(self, method: str) -> None:
+        """method: 'SOLT1 1' / 'SOLT2 1,2' / 'SOLT3 1,2,3' / 'SOLT4 1,2,3,4'."""
+        self.write(f':SENS1:CORR:COEF:METHod:{method}', pause=0.15)
+
+    def write_coef(self, kind: str, rcv: int, src: int, values: list[complex], digits: int = 9) -> None:
+        """One coefficient array: '<kind>,<response port>,<stimulus port>,re,im,...'."""
+        parts = [f'{kind},{rcv},{src}']
+        for z in values:
+            parts.extend((f'{z.real:.{digits}e}', f'{z.imag:.{digits}e}'))
+        self.write(':SENS1:CORR:COEF ' + ','.join(parts), pause=0.05)
+
+    def save_coefficients(self) -> None:
+        """Activate the written coefficients."""
+        self.write(':SENS1:CORR:COEF:SAVE', pause=0.6)
+        self.query('*OPC?')
+
+    def read_coef(self, kind: str, rcv: int, src: int, expect: int | None = None) -> list[complex]:
+        """Read a stored coefficient array back."""
+        txt = self.query(f':SENS1:CORR:COEF? {kind},{rcv},{src}')
+        v = [float(x) for x in txt.split(',') if x.strip()]
+        if len(v) % 2:
+            raise RuntimeError(f'{kind},{rcv},{src}: odd value count {len(v)}')
+        if expect is not None and len(v) != 2 * expect:
+            raise RuntimeError(f'{kind},{rcv},{src}: {len(v) // 2} points, expected {expect}')
+        return [complex(v[2 * i], v[2 * i + 1]) for i in range(len(v) // 2)]
+
+    def apply_terms(self, terms) -> int:
+        """Write a solved term set, save it and confirm every array by readback.
+
+        Returns the number of arrays whose first point differs from what was written (0 = the
+        instrument holds exactly what was sent).
+        """
+        self.set_correction(False)
+        self.declare_method(terms.method())
+        written = {}
+        for kind, r, s, vals in terms.terms_for_write():
+            self.write_coef(kind, r, s, vals)
+            written[(kind, r, s)] = vals
+        self.save_coefficients()
+        self.set_correction(True)
+
+        bad = 0
+        n = len(terms.freqs)
+        for (kind, r, s), vals in written.items():
+            got = self.read_coef(kind, r, s, expect=n)
+            if abs(got[0] - vals[0]) > 1e-6:
+                bad += 1
+        return bad
+
+    # ── convenience ─────────────────────────────────────────────────────────
+    def prepare_for_raw(self) -> None:
+        """Correction off and manual trigger: the state raw measurements need."""
+        self.set_correction(False)
+        self.write(':TRIG:SOUR MAN')
+        self.write(':INIT:CONT 1')
+        time.sleep(0.2)
+
+    def hand_back(self) -> None:
+        """Leave the instrument sweeping on its own."""
+        self.write(':TRIG:SOUR INT')
+        self.write(':INIT:CONT 1')
+        time.sleep(0.2)

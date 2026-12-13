@@ -53,6 +53,10 @@ int main(int argc, char *argv[])
     }
 
     MainWindow w;
+    // --host <ip> pre-selects the instrument, so a shortcut can target a specific analyzer.
+    const int h = args.indexOf("--host");
+    if (h >= 0 && h + 1 < args.size())
+        w.setHost(args.at(h + 1));
     w.show();
     return a.exec();
 }

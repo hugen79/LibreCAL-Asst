@@ -16,6 +16,7 @@ class MainWindow : public QMainWindow
 public:
     explicit MainWindow(QWidget *parent = 0);
     ~MainWindow();
+    void setHost(const QString &host);   // pre-fill the instrument address (--host)
 
 private slots:
     void refreshPorts();

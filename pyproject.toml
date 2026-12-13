@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "librecal-ena"
 version = "1.0.0"
-description = "Per-point VNA calibration driven by a LibreCAL module (E5071C control included)"
+description = "Per-point VNA calibration driven by a LibreCAL module (E5071C and Siglent SNA control included)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}

@@ -190,10 +190,17 @@ def calibrate(vna, cal: LibreCAL, coefficient_source, ports=(1, 2, 3, 4), points
             raise RuntimeError(f'{bad} coefficient arrays did not read back as written')
 
         res.verify = verify(vna, cal, t, truth, pairs, freqs, sweep_s, log)
-        worst_verify = max(x for pair in res.verify.values() for _, x in pair)
+        flat = [x for pair in res.verify.values() for _, x in pair]
         res.ok = True
-        res.message = (f'{len(ports)}-port calibration over {len(freqs)} points; worst through '
-                       f'error {worst_verify:.4f}')
+        if flat:
+            worst_verify = max(flat)
+            res.message = (f'{len(ports)}-port calibration over {len(freqs)} points; worst through '
+                           f'error {worst_verify:.4f}')
+        else:
+            # A single-port calibration has no through pairs; the standards were already checked by
+            # the solver, so report that instead of inventing a through figure.
+            res.message = (f'{len(ports)}-port calibration over {len(freqs)} points; '
+                           f'standards reproduced to {worst:.1e}')
         log(res.message)
     finally:
         vna.hand_back()

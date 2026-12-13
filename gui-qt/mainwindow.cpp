@@ -82,10 +82,18 @@ MainWindow::~MainWindow()
     delete ui;
 }
 
+void MainWindow::setHost(const QString &host)
+{
+    if (host.isEmpty()) return;
+    // Only pre-fill the address: the startup timer performs the read, so an unreachable instrument
+    // cannot delay the window from appearing.
+    ui->edHost->setText(host);
+}
+
 void MainWindow::applyUiLanguage()
 {
     if (!g_english) return;           // the .ui file is already Chinese
-    setWindowTitle("LibreCAL Electronic Calibration · E5071C");
+    setWindowTitle("LibreCAL Electronic Calibration");
     ui->gbVna->setTitle("Instrument (VNA)");
     ui->lHost->setText("IP address");
     ui->lSicl->setText("SICL-LAN");
@@ -246,8 +254,10 @@ void MainWindow::readInstrumentSettings()
     QApplication::processEvents();
 
     Scpi scpi;
+    // A short timeout keeps the window responsive when the address is wrong: three transports are
+    // tried, so the worst case is a few seconds rather than half a minute.
     if (!scpi.connectAuto(ui->edHost->text().trimmed(), ui->edSicl->text().trimmed(),
-                          ui->edVxi->text().trimmed(), (quint16)ui->spPort->value(), 8000)) {
+                          ui->edVxi->text().trimmed(), (quint16)ui->spPort->value(), 3000)) {
         ui->lblVnaInfo->setText(T("连接失败", "Connection failed"));
         vnaReady = false;
         // Drop the stale port information so the mismatch warning cannot be based on old data.
@@ -256,6 +266,7 @@ void MainWindow::readInstrumentSettings()
         return;
     }
     const QString idn = scpi.query("*IDN?");
+    const bool isSna = idn.contains("Siglent", Qt::CaseInsensitive);
     const int points = scpi.query(":SENS:SWE:POIN?").toInt();
     const int ifbw = (int)scpi.query(":SENS:BAND:RES?").toDouble();
     const int nports = scpi.query("SERV:PORT:COUN?").toInt();
@@ -276,8 +287,9 @@ void MainWindow::readInstrumentSettings()
             }
         }
     }
-    // Ports the instrument currently declares as calibrated are also in use.
-    {
+    // Ports the instrument currently declares as calibrated are also in use. The Siglent SNA has no
+    // such query (the header is rejected), so it is skipped there rather than stalling on a timeout.
+    if (!isSna) {
         const QStringList parts = scpi.query(":SENS1:CORR:TYPE1?")
                                   .split(',', QString::SkipEmptyParts);
         for (int i = 1; i < parts.size(); i++) {
@@ -300,8 +312,11 @@ void MainWindow::readInstrumentSettings()
         if (measured.contains(p)) measuredPorts << p;
 
     QString model = idn.split(',').value(1);
+    if (model.isEmpty()) model = T("未知", "unknown");
+    // Show which analyzer is actually connected, rather than a fixed model name.
+    setWindowTitle(T("LibreCAL 电子校准 · %1", "LibreCAL Electronic Calibration · %1").arg(model));
     ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 %5 · IFBW %6 Hz · %7")
-                            .arg(model.isEmpty() ? T("未知", "unknown") : model)
+                            .arg(model)
                             .arg(nports > 0 ? QString::number(nports) : QString("?"))
                             .arg(T("端口", "ports"))
                             .arg(points > 0 ? QString::number(points) : QString("?"))

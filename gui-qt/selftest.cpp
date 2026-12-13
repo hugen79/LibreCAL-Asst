@@ -1,5 +1,6 @@
 // Self-test: exercise the VXI-11/SICL-LAN client and the LibreCAL serial driver against real hardware.
 #include "vxi11.h"
+#include "scpi.h"
 #include "serialcal.h"
 #include "calworker.h"
 #include <QCoreApplication>
@@ -65,16 +66,18 @@ int vxiSelfTest(const QStringList &args, QTextStream &out)
     bool wantCoeff = args.contains("--coeff");
 
     // ---- VNA ----
-    Vxi11Client c;
+    // Use the same transport fallback as the application (SICL-LAN -> VXI-11 -> socket), so this
+    // works for the E5071C and for instruments that only serve raw SCPI, such as the Siglent SNA.
+    Scpi c;
     QString lastError;
-    QObject::connect(&c, &Vxi11Client::error, [&lastError](const QString &m) { lastError = m; });
-    out << "VNA: connecting " << host << " device '" << dev << "' ... ";
+    QObject::connect(&c, &Scpi::error, [&lastError](const QString &m) { lastError = m; });
+    out << "VNA: connecting " << host << " ... ";
     out.flush();
-    if (!c.connectToHost(host, dev, 8000)) {
+    if (!c.connectAuto(host, dev, "inst0", 5025, 8000)) {
         out << "FAILED: " << lastError << "\n";
         return 1;
     }
-    out << "ok\n";
+    out << "ok via " << c.modeName() << "\n";
     out << "  *IDN?            -> " << c.query("*IDN?") << "\n";
     out << "  SERV:PORT:COUN?  -> " << c.query("SERV:PORT:COUN?") << "\n";
     out << "  SENS:SWE:POIN?   -> " << c.query("SENS:SWE:POIN?") << "\n";

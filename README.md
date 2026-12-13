@@ -14,6 +14,11 @@ Only what was exercised on real hardware. The bench setup and every measured num
 Support for other VNAs (E5062A, E8358A) was studied but not implemented — see
 [docs/instruments.md](docs/instruments.md).
 
+The **Siglent SNA5000X series** is supported: `librecal_ena/sna/` drives a SNA5026X-E over its SCPI
+socket, and the Qt GUI adapts to it automatically by reading `*IDN?`. Measured 2-port accuracy is
+0.0024 worst through error. See [docs/sna.md](docs/sna.md) for the command differences from the
+E5071C.
+
 The CETC41 AV3629A is driven by [librecal_ena/av3629a](librecal_ena/av3629a) and can be measured, but it
 cannot take a LibreCAL calibration inside the instrument: its correction engine ignores the reverse
 transmission tracking term, so S12 cannot be corrected at all. Why not, with the measurements behind it, is in
@@ -29,6 +34,8 @@ transmission tracking term, so S12 cannot be corrected at all. Why not, with the
 | `librecal_ena/scpi.py` | SCPI transports: VXI-11 (pyvisa), SICL-LAN gateway, and the raw socket on port 5025 |
 | `librecal_ena/e5071c/instrument.py` | E5071C control: sweep, trace/data reads, coefficient write and readback |
 | `librecal_ena/e5071c/cli.py` | `info` / `calibrate` / `verify` commands |
+| `librecal_ena/sna/instrument.py` | Siglent SNA5000X control; reads honour the S-parameter argument |
+| `librecal_ena/sna/cli.py` | `info` / `calibrate` / `verify` for the SNA |
 | `librecal_ena/av3629a/` | CETC41 AV3629A control over its SCPI socket (port 1024) |
 
 ## Verified accuracy
@@ -67,6 +74,11 @@ python -m librecal_ena.e5071c.cli calibrate --ports 2,4 --points 201 --ifbw 300 
 
 # re-apply a saved calibration and check it
 python -m librecal_ena.e5071c.cli verify --result data/cal.json
+
+# Siglent SNA5000X series: same workflows, its own module
+python -m librecal_ena.sna.cli info --resource socket://<sna-ip>
+python -m librecal_ena.sna.cli calibrate --resource socket://<sna-ip> --ports 1,2 \
+    --points 201 --ifbw 10000 --coefficients data/factory-cache.json --out data/sna-cal.json
 ```
 
 Defaults: `--librecal COM5`. The VNA address is installation-specific — pass one of
@@ -121,9 +133,11 @@ box comes back unchanged. They need no hardware.
 
 ## Limitations
 
-- Only the E5071C and LibreCAL protocols that were actually run are implemented; other VNAs are not
-  supported. The E8358A would need a separate driver (different command family), and the E5062A has no
-  documented way to load error terms at all — see [docs/instruments.md](docs/instruments.md).
+- Only the instruments that were actually run are implemented. The E8358A would need a separate driver
+  (different command family), and the E5062A has no documented way to load error terms at all — see
+  [docs/instruments.md](docs/instruments.md).
+- The Siglent SNA has no `:SENS:CORR:TYPE?` query, so the calibration type cannot be read back; the
+  coefficient arrays are confirmed by readback instead.
 - The AV3629A can be driven and measured, but a LibreCAL calibration cannot be loaded into it: the engine
   ignores the reverse transmission tracking term, so S12 is never right. Use `correct_software()` there — see
   [docs/av3629a-why-no-librecal.md](docs/av3629a-why-no-librecal.md).

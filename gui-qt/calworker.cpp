@@ -22,7 +22,7 @@ struct SavedInstrumentState {
     bool valid = false;
 };
 
-static SavedInstrumentState saveInstrumentState(Scpi &scpi)
+static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna)
 {
     SavedInstrumentState s;
     s.startHz = scpi.query(":SENS:FREQ:STAR?");
@@ -35,9 +35,10 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi)
     // Reading raw data re-defines PAR1 for every S-parameter, which leaves the operator's trace
     // showing something else. Remember what it was so it can be put back.
     s.traceParam = scpi.query(":CALC:PAR1:DEF?");
-    // Which ports the instrument had declared as calibrated. Declaring a narrower set afterwards
-    // keeps the coefficients valid, so this is what lets the port display be put back.
-    s.calType = scpi.query(":SENS1:CORR:TYPE1?");
+    // Which ports the instrument had declared as calibrated. Only the ENA family answers this; the
+    // Siglent SNA rejects the header (-113) and would just stall a query.
+    if (!isSna)
+        s.calType = scpi.query(":SENS1:CORR:TYPE1?");
     {
         const QStringList parts = s.calType.split(',', QString::SkipEmptyParts);
         for (int i = 1; i < parts.size(); i++) {
@@ -149,11 +150,18 @@ void CalWorker::run()
         return;
     }
     emit log(QString("VNA via %1").arg(scpi.modeName()));
-    emit log(QString("VNA: %1").arg(scpi.query("*IDN?")));
+    const QString idn = scpi.query("*IDN?");
+    // The Siglent SNA5000X answers the same SCPI for most of what a calibration needs, but differs in
+    // two places: :SENS:DATA:CORR? honours its argument (so the trace need not be re-defined) and
+    // there is no :SENS:CORR:TYPE query at all.
+    const bool isSna = idn.contains("Siglent", Qt::CaseInsensitive);
+    emit log(QString("VNA: %1").arg(idn));
+    if (isSna)
+        emit log("instrument dialect: Siglent SNA (reads address the S-parameter directly)");
     if (checkStop()) return;
 
     // Capture the analyzer's sweep state now, before any of it is changed.
-    const SavedInstrumentState originalState = saveInstrumentState(scpi);
+    const SavedInstrumentState originalState = saveInstrumentState(scpi, isSna);
     StateGuard stateGuard(scpi, originalState);
 
     SerialCal cal;
@@ -219,10 +227,13 @@ void CalWorker::run()
         emit log(QString("single-port calibration on port %1 (no through needed)").arg(ports[0]));
 
     auto readParam = [&](const QString &sp) -> std::vector<Complex> {
-        scpi.write(QString(":CALC:PAR1:DEF %1").arg(sp));
+        // The ENA ignores the argument of :SENS:DATA:CORR? and returns the selected trace, so PAR1
+        // has to be re-defined first. The SNA honours the argument, so its display is left alone.
+        if (!isSna)
+            scpi.write(QString(":CALC:PAR1:DEF %1").arg(sp));
         scpi.write("TRIG:SING");
         scpi.query("*OPC?");
-        QThread::msleep(120);
+        QThread::msleep(isSna ? 40 : 120);
         return toComplex(scpi.query(QString(":SENS:DATA:CORR? %1").arg(sp)));
     };
 
