@@ -87,23 +87,64 @@ narrow the sweep or choose a channel that stays inside it
 所以 **26.5 GHz 无法用 LibreCAL 校准**，这是模块本身的限制，不是软件的问题。仪器支持到 26.5 GHz，
 但电子校准件的参考数据只到 8.5 GHz；该频段只能用传统机械校准件。
 
-## 多通道时拒绝校准
+## 多通道：只校准激活通道
 
 SNA 支持多个测量通道（手册里 `:SENSe{[1]-256}`，上限 256），**每个通道可以有各自独立的频率扫描**。
-系数数组是绑定到某一个扫描的，所以多通道配置下写进去的校准只对其中一个通道成立——软件因此
-**直接拒绝**，而不是生成一个看起来成功、实际不可用的校准。
+系数数组绑定到某一个扫描，所以一次校准只能对应一个通道。
+
+软件的做法是**只校准当前激活的通道**，并在开始前让操作者确认：
+
+```
+该仪器有 2 个测量通道，软件只能校准当前激活的通道 2（201 点，IFBW 10000 Hz）。
+
+请确认仪器正显示你要校准的通道，再继续。若不对，请先在仪器上切换通道。
+```
+
+日志同时记录：
+
+```
+the SNA has 2 measurement channels (1,2); only the active channel 2 is calibrated
+SNA channel 2: 201 points, 0.000-6.000 GHz
+```
 
 通道数是推导出来的，因为手册里没有"当前通道数"查询（`:SERVice:CHANnel:COUNt?` 返回的是**上限**
 256）：取 `:CALC:PAR:CAT?` 里出现的不同 `CHn` 前缀，再并上 `:SERVice:CHANnel:ACTive?` 报告的
 当前通道（防止某个通道刚建好还没有迹线）。
 
+### 通道必须显式寻址
+
+实测这台仪器上两种写法作用域不同：
+
+| 命令 | 作用对象 |
+|---|---|
+| `:SENS:`（不带通道号） | **固定是 CH1**，与活动通道无关 |
+| `:CALC:DATA:XAXIS?` | **跟随活动通道** |
+| `:SENS<ch>:…` / `:SENS<ch>:FREQ:DATA?` | 指定通道 |
+
+所以混用会把一个通道的点数配到另一个通道的频率轴上，得到一个看似正常、实际错误的校准。
+驱动和 GUI 现在一律使用 `:SENS<ch>:…`，坐标轴也用 `:SENS<ch>:FREQ:DATA?`
+（`:CALC:DATA:XAXIS?` 只是碰巧指向活动通道，操作者中途切换通道就会出错）。
+
+### 通道必须测量所需的 S 参数
+
+2 端口校准需要 S11/S21/S12/S22。如果活动通道没有测量某个参数，仪器对该查询回答单个
+`9.91e37`（无效哨兵值）而不是数组，软件会明确中止：
+
 ```
-ERROR: the SNA has 2 measurement channels (1,2). Each channel can have its own sweep, and the
-calibration coefficients belong to one sweep, so calibration is refused. Delete the extra
-channels or switch to a single-channel setup and try again.
+ERROR: P2 OPEN: got 0 points instead of 201 — the active channel does not measure S22.
+Add that measurement on the instrument (or choose a channel that has it) and try again.
 ```
 
-单通道时日志会打印一行 `SNA channel: 1`，便于确认。
+实测 CH2（0.1M–6 GHz）当前只测 S11，所以只能做 1 端口校准；要在该通道做 2 端口，
+需先在仪器上为它加上 S22/S21/S12 的测量。
+
+## 读数必须用单次扫描模式
+
+在**连续扫描**模式下 `TRIG:SING` + `*OPC?` 并**不**等待新的扫描完成，读回的是上一个标准件的
+数据（实测 CH2 上 9 次有 8 次是旧的，表现为"读数滞后一个标准件"）。切到单次扫描
+（`:INIT:CONT 0`）后同样的时序 9/9 正确，只需 40 ms 余量。
+
+驱动和 GUI 在测量期间都用 `:INIT:CONT 0`，结束后恢复原值。
 
 ## 只连接了一个端口时
 

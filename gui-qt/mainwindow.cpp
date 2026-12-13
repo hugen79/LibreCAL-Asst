@@ -33,7 +33,8 @@ static QString T(const char *zh, const char *en)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
       tempTimer(0), vnaReady(false), calReady(false), tempStable(false),
-      instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0), portsInitialised(false)
+      instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0), channelCount(1),
+      activeChannel(1), portsInitialised(false)
 {
     initLanguage();                  // system locale -> Chinese or English UI
     ui->setupUi(this);
@@ -283,8 +284,32 @@ void MainWindow::readInstrumentSettings()
         QSettings s;
         s.setValue("vna/host", ui->edHost->text().trimmed());
     }
-    const int points = scpi.query(":SENS:SWE:POIN?").toInt();
-    const int ifbw = (int)scpi.query(":SENS:BAND:RES?").toDouble();
+    // Which measurement channels exist, and which one is active. A SNA can hold several, each with
+    // its own sweep; only the active channel can be calibrated, so it is what the fields describe.
+    int nchan = 1;
+    int chan = 1;
+    if (isSna) {
+        QSet<int> chans;
+        QString cat = scpi.query(":CALC:PAR:CAT?");
+        cat.remove('"');
+        foreach (const QString &tokRaw, cat.split(',', QString::SkipEmptyParts)) {
+            const QString tok = tokRaw.trimmed().toUpper();
+            if (!tok.startsWith("CH")) continue;
+            QString digits;
+            for (int i = 2; i < tok.size() && tok.at(i).isDigit(); i++)
+                digits += tok.at(i);
+            if (!digits.isEmpty()) chans.insert(digits.toInt());
+        }
+        const int act = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
+        if (act > 0) { chans.insert(act); chan = act; }
+        nchan = qMax(1, chans.size());
+    }
+    channelCount = nchan;
+    activeChannel = chan;
+    const QString chp = QString(":SENS%1").arg(chan);
+
+    const int points = scpi.query(chp + ":SWE:POIN?").toInt();
+    const int ifbw = (int)scpi.query(chp + ":BAND:RES?").toDouble();
     const int nports = scpi.query("SERV:PORT:COUN?").toInt();
 
     // Which ports is the instrument actually measuring? Derive it from the trace parameters: an
@@ -331,14 +356,16 @@ void MainWindow::readInstrumentSettings()
     if (model.isEmpty()) model = T("未知", "unknown");
     // Show which analyzer is actually connected, rather than a fixed model name.
     setWindowTitle(T("LibreCAL 电子校准 · %1", "LibreCAL Electronic Calibration · %1").arg(model));
-    ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 %5 · IFBW %6 Hz · %7")
+    ui->lblVnaInfo->setText(QString("%1%8 · %2 %3 · %4 %5 · IFBW %6 Hz · %7")
                             .arg(model)
                             .arg(nports > 0 ? QString::number(nports) : QString("?"))
                             .arg(T("端口", "ports"))
                             .arg(points > 0 ? QString::number(points) : QString("?"))
                             .arg(T("点", "points"))
                             .arg(ifbw > 0 ? QString::number(ifbw) : QString("?"))
-                            .arg(transport));
+                            .arg(transport)
+                            .arg(nchan > 1 ? T(" CH%1/%2", " CH%1 of %2")
+                                             .arg(chan).arg(nchan) : QString()));
     ui->lblVnaInfo->setToolTip(T("点数与 IFBW 是仪器当前设置；校准不会修改它们",
                                  "Point count and IFBW are the instrument's current settings; "
                                  "calibration does not modify them"));
@@ -423,6 +450,27 @@ void MainWindow::startCalibration()
                                "LibreCAL temperature is not stable yet; please wait before calibrating.\n"
                                "To calibrate anyway, check \"Allow calibration before temperature stabilizes\"."));
         return;
+    }
+    // A multi-channel analyzer can only carry one calibration at a time — the one for its active
+    // channel. Ask before touching anything, so the operator can switch channels if this is wrong.
+    if (channelCount > 1) {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            this, T("多通道仪器", "Multi-channel instrument"),
+            T("该仪器有 %1 个测量通道，软件只能校准**当前激活的通道 %2**"
+              "（%3 点，IFBW %4 Hz）。\n\n"
+              "请确认仪器正显示你要校准的通道，再继续。若不对，请先在仪器上切换通道。",
+              "This instrument has %1 measurement channels. Only the **active channel %2** "
+              "(requested: %3 points, IFBW %4 Hz) can be calibrated.\n\n"
+              "Make sure the instrument is showing the channel you want to calibrate. "
+              "Switch it on the instrument first if it is not.")
+            .arg(channelCount).arg(activeChannel)
+            .arg(instrumentPoints).arg(instrumentIfbw),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Ok) {
+            ui->teLog->append(T("已取消：请先在仪器上切换到要校准的通道。",
+                                "Cancelled: switch the instrument to the channel you want to calibrate."));
+            return;
+        }
     }
     rebuildSteps();
     ui->teLog->clear();

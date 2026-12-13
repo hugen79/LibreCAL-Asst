@@ -23,14 +23,20 @@ struct SavedInstrumentState {
     bool valid = false;
 };
 
-static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna)
+// Every sense command is issued with an explicit channel index. On the SNA an un-indexed ":SENS:"
+// addresses channel 1 while ":CALC:DATA:XAXIS?" follows the *active* channel, so mixing the two
+// would pair one channel's point count with another's frequency grid 閳?a silently wrong calibration.
+static QString sensPath(int chan) { return QString(":SENS%1").arg(chan); }
+
+static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna, int chan)
 {
+    const QString chp = sensPath(chan);
     SavedInstrumentState s;
-    s.startHz = scpi.query(":SENS:FREQ:STAR?");
-    s.stopHz = scpi.query(":SENS:FREQ:STOP?");
-    s.points = scpi.query(":SENS:SWE:POIN?");
-    s.ifbw = scpi.query(":SENS:BAND:RES?");
-    s.correction = scpi.query(":SENS1:CORR:STAT?");
+    s.startHz = scpi.query(chp + ":FREQ:STAR?");
+    s.stopHz = scpi.query(chp + ":FREQ:STOP?");
+    s.points = scpi.query(chp + ":SWE:POIN?");
+    s.ifbw = scpi.query(chp + ":BAND:RES?");
+    s.correction = scpi.query(chp + ":CORR:STAT?");
     s.triggerSource = scpi.query(":TRIG:SOUR?");
     s.continuous = scpi.query(":INIT:CONT?");
     // Reading raw data re-defines PAR1 for every S-parameter, which leaves the operator's trace
@@ -39,7 +45,7 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna)
     // Which ports the instrument had declared as calibrated. Only the ENA family answers this; the
     // Siglent SNA rejects the header (-113) and would just stall a query.
     if (!isSna)
-        s.calType = scpi.query(":SENS1:CORR:TYPE1?");
+        s.calType = scpi.query(chp + ":CORR:TYPE1?");
     {
         const QStringList parts = s.calType.split(',', QString::SkipEmptyParts);
         for (int i = 1; i < parts.size(); i++) {
@@ -51,9 +57,11 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna)
     return s;
 }
 
-static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bool restoreCorrection)
+static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bool restoreCorrection,
+                                   int chan)
 {
     if (!s.valid) return;
+    const QString chp = sensPath(chan);
     // Write back only values that actually changed: e.g. the point count is never touched by the
     // calibration, so a blind write here would be an unnecessary change (and could invalidate the
     // just-written coefficients by forcing re-interpolation).
@@ -66,10 +74,10 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
         if (cmd.endsWith('?')) cmd.chop(1);
         scpi.write(QString("%1 %2").arg(cmd).arg(saved));
     };
-    restore(":SENS:FREQ:STAR?", s.startHz);
-    restore(":SENS:FREQ:STOP?", s.stopHz);
-    restore(":SENS:SWE:POIN?", s.points);
-    restore(":SENS:BAND:RES?", s.ifbw);
+    restore(chp + ":FREQ:STAR?", s.startHz);
+    restore(chp + ":FREQ:STOP?", s.stopHz);
+    restore(chp + ":SWE:POIN?", s.points);
+    restore(chp + ":BAND:RES?", s.ifbw);
     restore(":INIT:CONT?", s.continuous);
     restore(":TRIG:SOUR?", s.triggerSource);
     // Put the operator's trace back, last, so it is what they see when the run ends.
@@ -79,9 +87,9 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
             scpi.write(QString(":CALC:PAR1:DEF %1").arg(s.traceParam.trimmed()));
     }
     if (restoreCorrection && !s.correction.isEmpty()) {
-        const QString now = scpi.query(":SENS1:CORR:STAT?").trimmed();
+        const QString now = scpi.query(chp + ":CORR:STAT?").trimmed();
         if (now != s.correction.trimmed())
-            scpi.write(QString(":SENS:CORR:STAT %1").arg(s.correction));
+            scpi.write(QString("%1:CORR:STAT %2").arg(chp).arg(s.correction));
     }
 }
 
@@ -90,9 +98,11 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
 struct StateGuard {
     Scpi &scpi;
     const SavedInstrumentState &saved;
+    int chan;
     bool completed;
-    StateGuard(Scpi &s, const SavedInstrumentState &v) : scpi(s), saved(v), completed(false) {}
-    ~StateGuard() { restoreInstrumentState(scpi, saved, !completed); scpi.close(); }
+    StateGuard(Scpi &s, const SavedInstrumentState &v, int c)
+        : scpi(s), saved(v), chan(c), completed(false) {}
+    ~StateGuard() { restoreInstrumentState(scpi, saved, !completed, chan); scpi.close(); }
 };
 
 CalWorker::CalWorker(const Config &cfg, QObject *parent)
@@ -161,9 +171,10 @@ void CalWorker::run()
         emit log("instrument dialect: Siglent SNA (reads address the S-parameter directly)");
     if (checkStop()) return;
 
-    // A SNA can hold several measurement channels, each with its own sweep. The coefficient arrays
-    // belong to one sweep, so a calibration written here could only be right for one channel:
-    // refuse rather than silently produce something wrong.
+    // A SNA can hold several measurement channels, each with its own sweep. The coefficients belong
+    // to one sweep, so only one channel can be calibrated: the active one. The GUI asks the operator
+    // to confirm that this is the intended channel; here it is logged and used from then on.
+    int chan = 1;
     if (isSna) {
         QSet<int> chans;
         QString cat = scpi.query(":CALC:PAR:CAT?");
@@ -178,26 +189,27 @@ void CalWorker::run()
         }
         const int active = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
         if (active > 0) chans.insert(active);
+        chan = (active > 0) ? active : 1;
+
         if (chans.size() > 1) {
             QStringList names;
             QList<int> sorted = chans.toList();
             std::sort(sorted.begin(), sorted.end());
             foreach (int c, sorted) names << QString::number(c);
-            emit error(QString("the SNA has %1 measurement channels (%2). Each channel can have its "
-                               "own sweep, and the calibration coefficients belong to one sweep, so "
-                               "calibration is refused. Delete the extra channels or switch to a "
-                               "single-channel setup and try again.")
-                       .arg(chans.size()).arg(names.join(",")));
-            emit finished(false, "multi-channel analyzer: calibration refused");
-            return;
+            emit log(QString("the SNA has %1 measurement channels (%2); only the active channel %3 "
+                             "is calibrated").arg(chans.size()).arg(names.join(",")).arg(chan));
         }
-        if (chans.size() == 1)
-            emit log(QString("SNA channel: %1").arg(chans.values().first()));
+        emit log(QString("SNA channel %1: %2 points, %3-%4 GHz")
+                 .arg(chan)
+                 .arg(scpi.query(QString(":SENS%1:SWE:POIN?").arg(chan)).toInt())
+                 .arg(scpi.query(QString(":SENS%1:FREQ:STAR?").arg(chan)).toDouble() / 1e9, 0, 'f', 3)
+                 .arg(scpi.query(QString(":SENS%1:FREQ:STOP?").arg(chan)).toDouble() / 1e9, 0, 'f', 3));
     }
+    const QString chp = sensPath(chan);
 
     // Capture the analyzer's sweep state now, before any of it is changed.
-    const SavedInstrumentState originalState = saveInstrumentState(scpi, isSna);
-    StateGuard stateGuard(scpi, originalState);
+    const SavedInstrumentState originalState = saveInstrumentState(scpi, isSna, chan);
+    StateGuard stateGuard(scpi, originalState, chan);
 
     SerialCal cal;
     if (!cal.open(cfg.serialPort)) {
@@ -218,11 +230,11 @@ void CalWorker::run()
     // The point count and frequency range are NEVER written here. Coefficient arrays are locked to
     // the sweep, and changing the point count afterwards would make the instrument interpolate them.
     // Everything below reads the current values and uses them as-is.
-    const int actualPoints = scpi.query(":SENS:SWE:POIN?").toInt();
-    const double sweepS = scpi.query(":SENS:SWE:TIME?").toDouble();
-    const int actualIfbw = scpi.query(":SENS:BAND:RES?").toInt();
-    const QString actualStart = scpi.query(":SENS:FREQ:STAR?");
-    const QString actualStop = scpi.query(":SENS:FREQ:STOP?");
+    const int actualPoints = scpi.query(chp + ":SWE:POIN?").toInt();
+    const double sweepS = scpi.query(chp + ":SWE:TIME?").toDouble();
+    const int actualIfbw = scpi.query(chp + ":BAND:RES?").toInt();
+    const QString actualStart = scpi.query(chp + ":FREQ:STAR?");
+    const QString actualStop = scpi.query(chp + ":FREQ:STOP?");
     emit log(QString("using instrument sweep: %1 points, %2 MHz - %3 MHz, IFBW %4 Hz, %5 s/sweep")
              .arg(actualPoints)
              .arg(actualStart.toDouble() / 1e6, 0, 'f', 3)
@@ -234,16 +246,21 @@ void CalWorker::run()
         return;
     }
     // Only the settings needed for raw measurement are changed; StateGuard restores them all.
-    scpi.write(":SENS:CORR:STAT 0");
+    scpi.write(chp + ":CORR:STAT 0");
     scpi.write(":TRIG:SOUR MAN");
-    scpi.write(":INIT:CONT 1");
+    // The SNA must be in single-sweep mode: with continuous sweeping TRIG:SING/*OPC? does not wait
+    // for the new sweep, so the read returns the previous standard (measured: 8 of 9 reads stale
+    // on CH2). In single mode the same sequence was correct 9 of 9 with a 40 ms margin.
+    scpi.write(isSna ? ":INIT:CONT 0" : ":INIT:CONT 1");
     QThread::msleep(300);
 
     // ---------- frequency axis ----------
-    // The grid comes from the instrument itself; no assumed linear spacing.
+    // The grid comes from the instrument itself; no assumed linear spacing. On the SNA the channel
+    // is named explicitly: :CALC:DATA:XAXIS? follows the active channel, which would mix grids if a
+    // different channel were calibrated.
     std::vector<double> freqs;
     {
-        QString txt = scpi.query(":CALC:DATA:XAXIS?");
+        QString txt = isSna ? scpi.query(chp + ":FREQ:DATA?") : scpi.query(":CALC:DATA:XAXIS?");
         QStringList xs = txt.split(',', QString::SkipEmptyParts);
         for (int i = 0; i < xs.size(); i++) freqs.push_back(xs.at(i).toDouble());
     }
@@ -262,7 +279,7 @@ void CalWorker::run()
         emit log(QString("single-port calibration on port %1 (no through needed)").arg(ports[0]));
 
     // The LibreCAL's FACTORY data has a finite range (9 kHz - 8.5 GHz on this module). Outside it the
-    // reference would have to be extrapolated, which is not a calibration at all, so refuse early —
+    // reference would have to be extrapolated, which is not a calibration at all, so refuse early 閳?
     // before any standard is measured.
     {
         CoeffTable probe = cal.coefficients(cfg.coefficientSet,
@@ -286,15 +303,15 @@ void CalWorker::run()
         }
     }
 
-    auto readParam = [&](const QString &sp) -> std::vector<Complex> {
+    auto readParam = [&](const QString &sparam) -> std::vector<Complex> {
         // The ENA ignores the argument of :SENS:DATA:CORR? and returns the selected trace, so PAR1
         // has to be re-defined first. The SNA honours the argument, so its display is left alone.
         if (!isSna)
-            scpi.write(QString(":CALC:PAR1:DEF %1").arg(sp));
+            scpi.write(QString(":CALC:PAR1:DEF %1").arg(sparam));
         scpi.write("TRIG:SING");
         scpi.query("*OPC?");
         QThread::msleep(isSna ? 40 : 120);
-        return toComplex(scpi.query(QString(":SENS:DATA:CORR? %1").arg(sp)));
+        return toComplex(scpi.query(QString("%1:DATA:CORR? %2").arg(chp, sparam)));
     };
 
     int step = 0;
@@ -320,6 +337,17 @@ void CalWorker::run()
             // 300 ms is enough; the amplitude check and retries below remain as the safety net.
             QThread::msleep(300);
             meas[si] = readParam(QString("S%1%1").arg(port));
+            // Check the length before touching the data: a channel that does not measure this
+            // parameter answers with a single invalid value, and indexing an empty vector is
+            // undefined behaviour (it hung the worker instead of reporting the problem).
+            if ((int)meas[si].size() != cfgPoints) {
+                emit error(QString("P%1 %2: got %3 points instead of %4 — the active channel does "
+                                   "not measure S%1%1. Add that measurement on the instrument (or "
+                                   "choose a channel that has it) and try again.")
+                           .arg(port).arg(refl[si]).arg(meas[si].size()).arg(cfgPoints));
+                emit finished(false, QString("port %1: S%1%1 is not measured on this channel").arg(port));
+                return;
+            }
             for (int retry = 0; retry < 6; retry++) {
                 const double mag = std::abs(meas[si].front());
                 bool plausible = true;
@@ -330,7 +358,7 @@ void CalWorker::run()
                 // If the reading is identical to the previous standard it is not a settling problem:
                 // the module is not switching this port at all, so retrying only wastes time.
                 if (si > 0 && std::abs(meas[si].front() - meas[si - 1].front()) < 0.005) {
-                    emit log(QString("    |S|=%1 is unchanged from %2 — port %3 is not switching")
+                    emit log(QString("    |S|=%1 is unchanged from %2, port %3 is not switching")
                              .arg(mag, 0, 'f', 4).arg(refl[si - 1]).arg(port));
                     break;
                 }
@@ -338,6 +366,7 @@ void CalWorker::run()
                          .arg(mag, 0, 'f', 4).arg(refl[si]).arg(retry + 1));
                 QThread::msleep(1500);
                 meas[si] = readParam(QString("S%1%1").arg(port));
+                if ((int)meas[si].size() != cfgPoints) break;
             }
             if ((int)meas[si].size() != cfgPoints) {
                 emit error(QString("P%1 %2: got %3 points").arg(port).arg(refl[si]).arg(meas[si].size()));
@@ -358,7 +387,7 @@ void CalWorker::run()
             const double d02 = std::abs(meas[0].front() - meas[2].front());
             const double spread = std::max(std::max(d01, d12), d02);
             if (spread < 0.02) {
-                emit error(QString("port %1: OPEN, SHORT and LOAD all read %2 — the LibreCAL is not "
+                emit error(QString("port %1: OPEN, SHORT and LOAD all read %2 閳?the LibreCAL is not "
                                    "switching this port. Check that the module is connected to it "
                                    "and that the port is enabled on the instrument, then recalibrate "
                                    "with only the ports that are actually connected.")
@@ -466,33 +495,33 @@ void CalWorker::run()
 
     // ---------- write coefficients ----------
     emit log("writing coefficients ...");
-    scpi.write(":SENS:CORR:STAT 0");
-    scpi.write(QString(":SENS1:CORR:COEF:METH:SOLT%1 %2")
-               .arg(ports.size()).arg(cfg.ports));
+    scpi.write(chp + ":CORR:STAT 0");
+    scpi.write(QString("%1:CORR:COEF:METH:SOLT%2 %3")
+               .arg(chp).arg(ports.size()).arg(cfg.ports));
     QThread::msleep(200);
 
     int arrays = 0;
     for (size_t i = 0; i < ports.size(); i++) {
         const int p = ports[i];
-        scpi.write(coefficientCommand("ED", p, p, terms.ed[p]));
-        scpi.write(coefficientCommand("ES", p, p, terms.es[p]));
-        scpi.write(coefficientCommand("ER", p, p, terms.er[p]));
+        scpi.write(coefficientCommand("ED", p, p, terms.ed[p], chan));
+        scpi.write(coefficientCommand("ES", p, p, terms.es[p], chan));
+        scpi.write(coefficientCommand("ER", p, p, terms.er[p], chan));
         arrays += 3;
     }
     for (size_t i = 0; i < ports.size(); i++) {
         for (size_t j = 0; j < ports.size(); j++) {
             if (i == j) continue;
             const int r = ports[i], s = ports[j];
-            scpi.write(coefficientCommand("EL", r, s, terms.el[r][s]));
-            scpi.write(coefficientCommand("ET", r, s, terms.et[r][s]));
-            scpi.write(coefficientCommand("EX", r, s, terms.ex[r][s]));
+            scpi.write(coefficientCommand("EL", r, s, terms.el[r][s], chan));
+            scpi.write(coefficientCommand("ET", r, s, terms.et[r][s], chan));
+            scpi.write(coefficientCommand("EX", r, s, terms.ex[r][s], chan));
             arrays += 3;
         }
     }
-    scpi.write(":SENS1:CORR:COEF:SAVE");
+    scpi.write(chp + ":CORR:COEF:SAVE");
     QThread::msleep(800);
     scpi.query("*OPC?");
-    scpi.write(":SENS:CORR:STAT 1");
+    scpi.write(chp + ":CORR:STAT 1");
     emit log(QString("  %1 coefficient arrays written").arg(arrays));
 
     // ---------- verify ----------

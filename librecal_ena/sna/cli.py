@@ -76,12 +76,13 @@ def cmd_calibrate(args) -> int:
     vna = SNA(args.resource)
     cal = LibreCAL.open(args.librecal)
     try:
-        # Refuse a multi-channel analyzer before touching anything: one calibration cannot describe
-        # several channels with different sweeps.
-        try:
-            vna.require_single_channel()
-        except Exception as exc:
-            print('REFUSED:', exc)
+        # Only the active channel can be calibrated; say which one, so the operator can check it.
+        print(vna.channel_report())
+        chans = vna.channels()
+        if len(chans) > 1 and not args.yes:
+            print('This instrument has %d channels; only the active channel %d will be calibrated.'
+                  % (len(chans), vna.channel()))
+            print('Re-run with --yes once you have confirmed the instrument shows that channel.')
             return 1
         res = calibrate(vna, cal, source, ports=ports, points=args.points, ifbw=args.ifbw)
     finally:
@@ -170,6 +171,9 @@ def main(argv=None) -> int:
     c.add_argument('--coefficients', default=None,
                    help='use this cached file instead of reading the LibreCAL')
     c.add_argument('--out', default='sna-calibration.json')
+    c.add_argument('--yes', action='store_true',
+                   help='proceed without asking when the analyzer has several channels '
+                        '(only the active one is calibrated)')
     c.set_defaults(func=cmd_calibrate)
 
     v = sub.add_parser('verify', parents=[common],

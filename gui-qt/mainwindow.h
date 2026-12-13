@@ -53,6 +53,8 @@ private:
     int instrumentPoints;     // point count reported by the instrument (read-only)
     int instrumentIfbw;       // IFBW reported by the instrument (read-only)
     QVector<int> measuredPorts;   // ports the instrument was actually measuring when last read
+    int channelCount;         // measurement channels the instrument has (1 unless it is a multi-channel SNA)
+    int activeChannel;        // channel that will be calibrated
     bool portsInitialised;    // the checkbox default was applied from the instrument
 };
 

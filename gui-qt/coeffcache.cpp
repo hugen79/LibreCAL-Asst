@@ -36,9 +36,10 @@ std::vector<Complex> interpCoeff(const CoeffTable &table, const std::vector<doub
     return out;
 }
 
-QString coefficientCommand(const QString &kind, int rcv, int src, const std::vector<Complex> &vals)
+QString coefficientCommand(const QString &kind, int rcv, int src, const std::vector<Complex> &vals,
+                           int chan)
 {
-    QString s = QString(":SENS1:CORR:COEF %1,%2,%3").arg(kind).arg(rcv).arg(src);
+    QString s = QString(":SENS%1:CORR:COEF %2,%3,%4").arg(chan).arg(kind).arg(rcv).arg(src);
     s.reserve(s.size() + vals.size() * 24);
     char buf[64];
     for (size_t i = 0; i < vals.size(); i++) {

@@ -47,6 +47,7 @@ struct PortTerms {
 };
 
 // Build the SCPI payload for one coefficient array.
-QString coefficientCommand(const QString &kind, int rcv, int src, const std::vector<Complex> &vals);
+QString coefficientCommand(const QString &kind, int rcv, int src, const std::vector<Complex> &vals,
+                           int chan = 1);
 
 #endif // SOLVER_H
