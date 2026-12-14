@@ -614,13 +614,52 @@ void CalWorker::run()
 
     if (checkStop()) return;
 
+    // ---- optional transmission on top of the 1-port calibration ----
+    // An enhanced-response (ERES) calibration applies the reflection terms AND the transmission
+    // tracking, verified on this unit: with ER = 1 the reflection was untouched and the corrected
+    // S21 matched the reference to 0.002. That is the most a channel measuring S11 and S21 can get.
+    bool eres = false;
+    int etR = 0, etS = 0;
+    std::vector<Complex> etVals;
+    if (cfg.level == 3 && okPorts.size() == 1) {
+        const int p = okPorts[0];
+        const int other = (p == 1) ? 2 : 1;
+        const QString tq = scpi.query(QString("%1:DATA:CORR? S%2%3").arg(chp).arg(other).arg(p));
+        if (tq.count(',') + 1 == 2 * cfgPoints) {
+            emit stepStart(step);
+            emit log(QString("  THRU %1-%2 (for the enhanced-response term) ...").arg(p).arg(other));
+            for (int q = 1; q <= 4; q++) cal.setPort(q, "NONE");
+            cal.setPort(p, "THROUGH", other);
+            QThread::msleep(isSna ? 900 : 300);
+            std::vector<Complex> m = readParam(QString("S%1%2").arg(other).arg(p));
+            CoeffTable tt = cal.coefficients(cfg.coefficientSet,
+                                             SerialCal::coefficientName("THROUGH", p, other));
+            std::vector<Complex> t21 = interpCoeff(tt, freqs, 1);
+            if ((int)m.size() == cfgPoints && (int)t21.size() == cfgPoints) {
+                etVals.resize(m.size());
+                for (size_t i = 0; i < m.size(); i++)
+                    etVals[i] = (std::abs(t21[i]) > 1e-12) ? (m[i] / t21[i]) : Complex(1, 0);
+                eres = true;
+                etR = other;
+                etS = p;
+                emit log(QString("  ET %1->%2 = %3").arg(p).arg(other).arg(etVals.front().real(), 0, 'f', 6));
+                emit stepDone(step, true);
+            } else {
+                emit stepDone(step, false);
+            }
+        }
+    }
+
     // ---------- write coefficients ----------
     emit log("writing coefficients ...");
     QStringList okList;
     foreach (int p, okPorts) okList << QString::number(p);
     scpi.write(chp + ":CORR:STAT 0");
-    scpi.write(QString("%1:CORR:COEF:METH:SOLT%2 %3")
-               .arg(chp).arg(okPorts.size()).arg(okList.join(",")));
+    if (eres)
+        scpi.write(QString("%1:CORR:COEF:METH:ERES %2,%3").arg(chp).arg(etR).arg(etS));
+    else
+        scpi.write(QString("%1:CORR:COEF:METH:SOLT%2 %3")
+                   .arg(chp).arg(okPorts.size()).arg(okList.join(",")));
     QThread::msleep(200);
 
     int arrays = 0;
@@ -630,6 +669,10 @@ void CalWorker::run()
         scpi.write(coefficientCommand("ES", p, p, terms.es[p], chan));
         scpi.write(coefficientCommand("ER", p, p, terms.er[p], chan));
         arrays += 3;
+    }
+    if (eres) {
+        scpi.write(coefficientCommand("ET", etR, etS, etVals, chan));
+        arrays += 1;
     }
     for (size_t i = 0; i < okPorts.size(); i++) {
         for (size_t j = 0; j < okPorts.size(); j++) {
@@ -730,10 +773,14 @@ void CalWorker::run()
     stateGuard.completed = true;
 
     if (doVerify)
-        emit finished(true, QString("%1-port calibration over %2 points, worst error %3")
+        emit finished(true, QString(eres ? "reflection + transmission calibration over %2 points, "
+                                        "worst error %3"
+                                  : "%1-port calibration over %2 points, worst error %3")
                              .arg(okPorts.size()).arg(cfgPoints).arg(worst, 0, 'f', 5));
     else
-        emit finished(true, QString("%1-port calibration over %2 points (verification skipped)")
+        emit finished(true, QString(eres ? "reflection + transmission calibration over %2 points "
+                                        "(verification skipped)"
+                                  : "%1-port calibration over %2 points (verification skipped)")
                              .arg(okPorts.size()).arg(cfgPoints));
 }
 

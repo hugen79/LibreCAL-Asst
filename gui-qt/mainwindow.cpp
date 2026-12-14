@@ -392,8 +392,12 @@ void MainWindow::readInstrumentSettings()
         const bool canThru = haveTransmission && instrumentPorts >= 2;
 
         // Each channel is judged on its own measurements only -- never on what another channel
-        // happens to cover.
-        if (haveReflection) {
+        // happens to cover. A channel that measures reflection and transmission gets both, through an
+        // enhanced-response calibration (verified: ERES applies the reflection terms and ET together).
+        job.both = false;
+        if (haveReflection && canThru && job.ports.size() == 1) {
+            job.level = 3;                    // reflection + transmission, the most available here
+        } else if (haveReflection) {
             job.level = (job.ports.size() >= instrumentPorts) ? 2 : 1;
         } else if (canThru) {
             job.ports = QVector<int>() << 1 << 2;
@@ -401,26 +405,22 @@ void MainWindow::readInstrumentSettings()
         } else {
             job.level = 1;                    // nothing usable; the run reports the details
         }
-        // A channel that can do both cannot do both at once (verified: a transmission term stored
-        // beside SOLT1 is not applied). Offer the choice per channel, defaulting to reflection.
-        job.both = haveReflection && canThru;
-        if (job.both) {
-            job.thruLevel = 0;
-            job.reflectionLevel = job.level;
-        }
 
         job.stepBase = base;
         base += job.ports.size() * 3;                 // OPEN / SHORT / LOAD per port
         for (int a = 0; a < job.ports.size(); a++)
             for (int b = a + 1; b < job.ports.size(); b++)
                 base += 1;                            // one through per pair
+        if (job.level == 3)
+            base += 1;                                // the enhanced-response through
 
         plan << job;
 
         QStringList ps;
         foreach (int p, job.ports) ps << QString::number(p);
         const QString level =
-            (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
+            (job.level == 3) ? T("反射 + 传输（增强响应）", "reflection + transmission (enhanced response)")
+          : (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
           : (job.level == 1) ? T("仅单端口校准", "single-port calibration only")
                              : T("仅归一化直通", "normalization (thru) only");
         desc << QString("CH%1 · %2\n    %3 %4 · %5 %6 · IFBW %7 Hz · %8-%9 GHz")
@@ -486,11 +486,14 @@ void MainWindow::showPlan()
         QStringList ps;
         foreach (int p, job.ports) ps << QString::number(p);
         const QString level =
-            (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
+            (job.level == 3) ? T("反射 + 传输（增强响应）", "reflection + transmission (enhanced response)")
+          : (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
           : (job.level == 1) ? T("仅单端口校准", "single-port calibration only")
                              : T("仅归一化直通", "normalization (thru) only");
         const QString colour =
-            (job.level == 2) ? "#3fb950" : (job.level == 1) ? "#d29922" : "#f0883e";
+            (job.level == 3) ? "#4c9aff"
+          : (job.level == 2) ? "#3fb950"
+          : (job.level == 1) ? "#d29922" : "#f0883e";
 
         QWidget *box = new QWidget(ui->gbPorts);
         box->setStyleSheet(QString("QWidget{border:2px solid %1; border-radius:4px;}"
@@ -513,15 +516,6 @@ void MainWindow::showPlan()
 
         // Only when the channel can measure both: one channel cannot hold both calibrations, so the
         // operator says which one this channel should cover. Independent per channel.
-        if (job.both) {
-            QComboBox *pick = new QComboBox(box);
-            pick->addItem(T("反射 S11（单端口校准）", "reflection S11 (1-port)"));
-            pick->addItem(T("传输 S21（归一化直通）", "transmission S21 (thru)"));
-            pick->setCurrentIndex(job.level == 0 ? 1 : 0);
-            pick->setProperty("row", i);
-            connect(pick, SIGNAL(currentIndexChanged(int)), this, SLOT(onPlanChoiceChanged(int)));
-            outer->addWidget(pick);
-        }
         ui->vlPlan->addWidget(box);
         planRows << box;
     }
@@ -560,6 +554,15 @@ void MainWindow::rebuildSteps()
                          << chTag + QString("THRU %1-%2").arg(job.ports[a]).arg(job.ports[b])
                          << T("通道 %1 端口 %2↔%3 直通", "CH%1: port %2 to %3 (through)")
                             .arg(job.channel).arg(job.ports[a]).arg(job.ports[b]));
+        if (job.level == 3) {
+            const int p = job.ports.value(0, 1);
+            const int other = (p == 1) ? 2 : 1;
+            rows << (QStringList()
+                     << chTag + QString("THRU %1-%2 (传输)").arg(p).arg(other)
+                     << T("通道 %1 端口 %2↔%3 直通（校正传输）",
+                          "CH%1: port %2 to %3 through (transmission term)")
+                        .arg(job.channel).arg(p).arg(other));
+        }
     }
 
     ui->twSteps->setRowCount(rows.size());
