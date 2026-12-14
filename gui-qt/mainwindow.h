@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QString>
 #include <QLabel>
+#include <QWidget>
 
 namespace Ui { class MainWindow; }
 class CalWorker;
@@ -52,13 +53,17 @@ private:
         double startHz;
         double stopHz;
         int level;           // 2 = full, 1 = single port, 0 = response (thru) only
+        bool both;           // this channel can measure reflection and transmission
+        int reflectionLevel; // level to use when reflection is chosen
+        int thruLevel;       // level to use when transmission is chosen
     };
 
     void applyUiLanguage();
     void startChannel(int index);        // launch the worker for plan[index]
     QString planSummary() const;
     void showPlan();                     // one coloured row per channel
-    QVector<QLabel *> planRows;          // rows created by showPlan()
+    void onPlanChoiceChanged(int row);   // the operator switched this channel's calibration type
+    QVector<QWidget *> planRows;         // rows created by showPlan()
 
     Ui::MainWindow *ui;
     CalWorker *worker;

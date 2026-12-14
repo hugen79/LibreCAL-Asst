@@ -371,12 +371,6 @@ void MainWindow::readInstrumentSettings()
         foreach (int p, it.value())
             if (p >= 1 && p <= instrumentPorts) job.ports << p;
         if (job.ports.isEmpty()) job.ports << 1;
-        job.stepBase = base;
-        base += job.ports.size() * 3;                 // OPEN / SHORT / LOAD per port
-        for (int a = 0; a < job.ports.size(); a++)
-            for (int b = a + 1; b < job.ports.size(); b++)
-                base += 1;                            // one through per pair
-
         // Each channel has its own sweep, so the points and bandwidth belong to the channel rather
         // than to the instrument as a whole.
         const QString chp = QString(":SENS%1").arg(job.channel);
@@ -386,20 +380,40 @@ void MainWindow::readInstrumentSettings()
         job.stopHz = scpi.query(chp + ":FREQ:STOP?").toDouble();
 
         // What can be calibrated on this channel?
-        //   reflection readable + every instrument port -> full calibration   (green)
-        //   reflection readable but only some ports    -> single-port only    (yellow)
-        //   no reflection but transmission readable    -> response (thru)     (orange)
+        //   reflection readable, and this channel covers every instrument port -> full   (green)
+        //   reflection readable, only some ports                               -> 1-port (yellow)
+        //   transmission only, or reflection already covered by another channel
+        //                                                                      -> thru   (orange)
         const int want = 2 * job.points;
         const int n11 = scpi.query(chp + ":DATA:CORR? S11").count(',') + 1;
         const int n21 = scpi.query(chp + ":DATA:CORR? S21").count(',') + 1;
         const bool haveReflection = (job.points > 0 && n11 == want);
         const bool haveTransmission = (job.points > 0 && n21 == want);
-        if (haveReflection)
+        const bool canThru = haveTransmission && instrumentPorts >= 2;
+
+        // Each channel is judged on its own measurements only -- never on what another channel
+        // happens to cover.
+        if (haveReflection) {
             job.level = (job.ports.size() >= instrumentPorts) ? 2 : 1;
-        else if (haveTransmission && job.ports.size() >= 2)
+        } else if (canThru) {
+            job.ports = QVector<int>() << 1 << 2;
             job.level = 0;
-        else
-            job.level = 1;                    // nothing better known; the run reports the details
+        } else {
+            job.level = 1;                    // nothing usable; the run reports the details
+        }
+        // A channel that can do both cannot do both at once (verified: a transmission term stored
+        // beside SOLT1 is not applied). Offer the choice per channel, defaulting to reflection.
+        job.both = haveReflection && canThru;
+        if (job.both) {
+            job.thruLevel = 0;
+            job.reflectionLevel = job.level;
+        }
+
+        job.stepBase = base;
+        base += job.ports.size() * 3;                 // OPEN / SHORT / LOAD per port
+        for (int a = 0; a < job.ports.size(); a++)
+            for (int b = a + 1; b < job.ports.size(); b++)
+                base += 1;                            // one through per pair
 
         plan << job;
 
@@ -454,7 +468,7 @@ void MainWindow::showPlan()
     //   green  = every instrument port, full calibration
     //   yellow = a single port
     //   orange = transmission only, normalization (thru)
-    foreach (QLabel *row, planRows) {
+    foreach (QWidget *row, planRows) {
         ui->vlPlan->removeWidget(row);
         row->deleteLater();
     }
@@ -478,21 +492,54 @@ void MainWindow::showPlan()
         const QString colour =
             (job.level == 2) ? "#3fb950" : (job.level == 1) ? "#d29922" : "#f0883e";
 
-        QLabel *row = new QLabel(ui->gbPorts);
-        row->setTextFormat(Qt::PlainText);
-        row->setWordWrap(true);
-        row->setText(QString("CH%1 · %2\n    %3 %4 · %5 %6 · IFBW %7 Hz · %8-%9 GHz")
-                     .arg(job.channel).arg(level)
-                     .arg(T("端口", "ports")).arg(ps.join(","))
-                     .arg(job.points).arg(T("点", "pts"))
-                     .arg(job.ifbw)
-                     .arg(job.startHz / 1e9, 0, 'f', 3)
-                     .arg(job.stopHz / 1e9, 0, 'f', 3));
-        row->setStyleSheet(QString("border:2px solid %1; border-radius:4px; padding:4px; margin:1px;")
-                           .arg(colour));
-        ui->vlPlan->addWidget(row);
-        planRows << row;
+        QWidget *box = new QWidget(ui->gbPorts);
+        box->setStyleSheet(QString("QWidget{border:2px solid %1; border-radius:4px;}"
+                                   "QLabel{border:none;}").arg(colour));
+        QVBoxLayout *outer = new QVBoxLayout(box);
+        outer->setContentsMargins(6, 4, 6, 4);
+        outer->setSpacing(2);
+
+        QLabel *text = new QLabel(box);
+        text->setTextFormat(Qt::PlainText);
+        text->setWordWrap(true);
+        text->setText(QString("CH%1 · %2\n    %3 %4 · %5 %6 · IFBW %7 Hz · %8-%9 GHz")
+                      .arg(job.channel).arg(level)
+                      .arg(T("端口", "ports")).arg(ps.join(","))
+                      .arg(job.points).arg(T("点", "pts"))
+                      .arg(job.ifbw)
+                      .arg(job.startHz / 1e9, 0, 'f', 3)
+                      .arg(job.stopHz / 1e9, 0, 'f', 3));
+        outer->addWidget(text);
+
+        // Only when the channel can measure both: one channel cannot hold both calibrations, so the
+        // operator says which one this channel should cover. Independent per channel.
+        if (job.both) {
+            QComboBox *pick = new QComboBox(box);
+            pick->addItem(T("反射 S11（单端口校准）", "reflection S11 (1-port)"));
+            pick->addItem(T("传输 S21（归一化直通）", "transmission S21 (thru)"));
+            pick->setCurrentIndex(job.level == 0 ? 1 : 0);
+            pick->setProperty("row", i);
+            connect(pick, SIGNAL(currentIndexChanged(int)), this, SLOT(onPlanChoiceChanged(int)));
+            outer->addWidget(pick);
+        }
+        ui->vlPlan->addWidget(box);
+        planRows << box;
     }
+}
+
+void MainWindow::onPlanChoiceChanged(int)
+{
+    // Rebuild from the combos so the step table shows what will actually run.
+    for (int i = 0; i < plan.size() && i < planRows.size(); i++) {
+        QComboBox *pick = planRows[i]->findChild<QComboBox *>();
+        if (!pick) continue;
+        const bool thru = (pick->currentIndex() == 1);
+        plan[i].level = thru ? plan[i].thruLevel : plan[i].reflectionLevel;
+        if (thru) plan[i].ports = QVector<int>() << 1 << 2;
+        else if (plan[i].both) plan[i].ports = QVector<int>() << 1;
+    }
+    showPlan();
+    rebuildSteps();
 }
 
 void MainWindow::rebuildSteps()
@@ -605,6 +652,7 @@ void MainWindow::startChannel(int index)
     cfg.stopHz = 8500000000.0;
     cfg.verify = ui->chkVerify->isChecked();
     cfg.channel = job.channel;
+    cfg.level = job.level;
     cfg.stepOffset = job.stepBase;
 
     onLog(T("---- 开始校准 CH%1（端口 %2）----",

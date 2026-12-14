@@ -26,6 +26,7 @@ public:
         double startHz, stopHz;
         bool verify;          // measure the standards again to prove the calibration works
         int channel;          // measurement channel to calibrate; 0 = the instrument's active one
+        int level;            // 0 = response (thru) calibration, otherwise the reflection path
         int stepOffset;       // where this channel's steps start in the GUI table
     };
 

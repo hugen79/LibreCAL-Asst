@@ -341,7 +341,10 @@ void CalWorker::run()
 
         const bool haveReflection = ((int)probeR.size() == cfgPoints);
 
-        if (!haveReflection && ports.size() >= 2) {
+        // The GUI decides which calibration each channel gets: level 0 means "response (thru)", used
+        // when this channel should cover the transmission path instead of a duplicate reflection cal.
+        const bool wantResponse = (cfg.level == 0) || !haveReflection;
+        if (wantResponse && ports.size() >= 2) {
             const int pa = ports[0], pb = ports[1];
             std::vector<Complex> probeT = readParam(QString("S%1%2").arg(pb).arg(pa));
             if ((int)probeT.size() != cfgPoints) {
@@ -351,8 +354,9 @@ void CalWorker::run()
                 emit finished(false, "channel measures no usable S-parameter");
                 return;
             }
-            emit log(QString("channel measures no reflection; running a response (thru) "
-                             "calibration from port %1 to port %2").arg(pa).arg(pb));
+            emit log(QString("running a response (thru) calibration from port %1 to port %2 "
+                             "(this channel covers the transmission path)")
+                     .arg(pa).arg(pb));
 
             // The reflection steps cannot be measured on this channel; mark them so the table is
             // honest, then use the through row.
