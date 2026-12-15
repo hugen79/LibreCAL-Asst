@@ -52,17 +52,13 @@ private:
         int ifbw;
         double startHz;
         double stopHz;
-        int level;           // 2 = full, 1 = single port, 0 = response (thru) only
-        bool both;           // this channel can measure reflection and transmission
-        int reflectionLevel; // level to use when reflection is chosen
-        int thruLevel;       // level to use when transmission is chosen
+        int level;           // 3 = reflection+transmission, 2 = full SOLT, 1 = single port, 0 = thru
     };
 
     void applyUiLanguage();
     void startChannel(int index);        // launch the worker for plan[index]
     QString planSummary() const;
     void showPlan();                     // one coloured row per channel
-    void onPlanChoiceChanged(int row);   // the operator switched this channel's calibration type
     QVector<QWidget *> planRows;         // rows created by showPlan()
 
     Ui::MainWindow *ui;

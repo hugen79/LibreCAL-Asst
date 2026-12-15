@@ -335,27 +335,44 @@ void MainWindow::readInstrumentSettings()
             chanPorts[ch] = p;
         }
     } else {
-        // The ENA exposes one channel through the plain sense tree; the ports come from the traces
-        // of that channel (plus whatever the declared calibration type names).
-        QVector<int> p;
-        const int ntraces = qMax(1, scpi.query(":CALC:PAR:COUN?").toInt());
-        for (int i = 1; i <= ntraces && i <= 4; i++) {
-            const QString def = scpi.query(QString(":CALC:PAR%1:DEF?").arg(i)).trimmed().toUpper();
-            if (def.size() == 3 && def.at(0) == 'S') {
-                const int a = def.at(1).digitValue();
-                const int b = def.at(2).digitValue();
-                if (a > 0 && !p.contains(a)) p << a;
-                if (b > 0 && !p.contains(b)) p << b;
+        // E5071C family: each channel has its own traces, sweep and calibration. The channels on
+        // screen are named by the window layout (:DISP:SPL? -> e.g. "D12_33" means channels 1,2,3);
+        // :SERV:CHAN:COUN? is only the capability limit (9 here). Unused channels still answer with
+        // a default S11 trace, so the layout is the reliable signal, and per-channel queries must
+        // carry the channel number: an un-indexed :CALC: addresses channel 1, not the active one.
+        QSet<int> chans;
+        const QString spl = scpi.query(":DISP:SPL?").trimmed().toUpper();
+        for (int i = 0; i < spl.size(); i++)
+            if (spl.at(i).isDigit() && spl.at(i).digitValue() > 0)
+                chans.insert(spl.at(i).digitValue());
+        const int activeCh = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
+        if (activeCh > 0) chans.insert(activeCh);      // never leave the visible one out
+        if (chans.isEmpty()) chans.insert(1);
+
+        foreach (int ch, chans) {
+            QVector<int> p;
+            const int ntraces = qMax(1, scpi.query(QString(":CALC%1:PAR:COUN?").arg(ch)).toInt());
+            for (int i = 1; i <= ntraces && i <= 16; i++) {
+                const QString def = scpi.query(QString(":CALC%1:PAR%2:DEF?").arg(ch).arg(i))
+                                    .trimmed().toUpper();
+                if (def.size() == 3 && def.at(0) == 'S') {
+                    const int a = def.at(1).digitValue();
+                    const int b = def.at(2).digitValue();
+                    if (a > 0 && !p.contains(a)) p << a;
+                    if (b > 0 && !p.contains(b)) p << b;
+                }
             }
+            // A port the instrument already declares calibrated is in use too.
+            const QStringList parts = scpi.query(QString(":SENS%1:CORR:TYPE1?").arg(ch))
+                                      .split(',', QString::SkipEmptyParts);
+            for (int i = 1; i < parts.size(); i++) {
+                const int q = parts.at(i).toInt();
+                if (q > 0 && !p.contains(q)) p << q;
+            }
+            if (p.isEmpty()) p << 1;
+            std::sort(p.begin(), p.end());
+            chanPorts[ch] = p;
         }
-        const QStringList parts = scpi.query(":SENS1:CORR:TYPE1?").split(',', QString::SkipEmptyParts);
-        for (int i = 1; i < parts.size(); i++) {
-            const int q = parts.at(i).toInt();
-            if (q > 0 && !p.contains(q)) p << q;
-        }
-        if (p.isEmpty()) p << 1;
-        std::sort(p.begin(), p.end());
-        chanPorts[1] = p;
     }
 
     const int nports = scpi.query("SERV:PORT:COUN?").toInt();
@@ -392,10 +409,13 @@ void MainWindow::readInstrumentSettings()
         const bool canThru = haveTransmission && instrumentPorts >= 2;
 
         // Each channel is judged on its own measurements only -- never on what another channel
-        // happens to cover. A channel that measures reflection and transmission gets both, through an
-        // enhanced-response calibration (verified: ERES applies the reflection terms and ET together).
-        job.both = false;
-        if (haveReflection && canThru && job.ports.size() == 1) {
+        // happens to cover.
+        if (!isSna) {
+            // An ENA channel sweeps every S-parameter of the ports its traces name, so the most it
+            // can be calibrated for is a full SOLT over exactly those ports (single-port if only
+            // one port is involved).
+            job.level = (job.ports.size() >= 2) ? 2 : 1;
+        } else if (haveReflection && canThru && job.ports.size() == 1) {
             job.level = 3;                    // reflection + transmission, the most available here
         } else if (haveReflection) {
             job.level = (job.ports.size() >= instrumentPorts) ? 2 : 1;
@@ -420,7 +440,7 @@ void MainWindow::readInstrumentSettings()
         foreach (int p, job.ports) ps << QString::number(p);
         const QString level =
             (job.level == 3) ? T("反射 + 传输（增强响应）", "reflection + transmission (enhanced response)")
-          : (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
+          : (job.level == 2) ? T("完整校准", "full calibration")
           : (job.level == 1) ? T("仅单端口校准", "single-port calibration only")
                              : T("仅归一化直通", "normalization (thru) only");
         desc << QString("CH%1 · %2\n    %3 %4 · %5 %6 · IFBW %7 Hz · %8-%9 GHz")
@@ -465,7 +485,8 @@ void MainWindow::readInstrumentSettings()
 void MainWindow::showPlan()
 {
     // One row per channel, bordered by what can be calibrated there:
-    //   green  = every instrument port, full calibration
+    //   blue   = reflection + transmission (enhanced response)
+    //   green  = full calibration of the channel's ports
     //   yellow = a single port
     //   orange = transmission only, normalization (thru)
     foreach (QWidget *row, planRows) {
@@ -487,7 +508,7 @@ void MainWindow::showPlan()
         foreach (int p, job.ports) ps << QString::number(p);
         const QString level =
             (job.level == 3) ? T("反射 + 传输（增强响应）", "reflection + transmission (enhanced response)")
-          : (job.level == 2) ? T("完整校准（全部端口）", "full calibration (all ports)")
+          : (job.level == 2) ? T("完整校准", "full calibration")
           : (job.level == 1) ? T("仅单端口校准", "single-port calibration only")
                              : T("仅归一化直通", "normalization (thru) only");
         const QString colour =
@@ -514,27 +535,11 @@ void MainWindow::showPlan()
                       .arg(job.stopHz / 1e9, 0, 'f', 3));
         outer->addWidget(text);
 
-        // Only when the channel can measure both: one channel cannot hold both calibrations, so the
-        // operator says which one this channel should cover. Independent per channel.
         ui->vlPlan->addWidget(box);
         planRows << box;
     }
 }
 
-void MainWindow::onPlanChoiceChanged(int)
-{
-    // Rebuild from the combos so the step table shows what will actually run.
-    for (int i = 0; i < plan.size() && i < planRows.size(); i++) {
-        QComboBox *pick = planRows[i]->findChild<QComboBox *>();
-        if (!pick) continue;
-        const bool thru = (pick->currentIndex() == 1);
-        plan[i].level = thru ? plan[i].thruLevel : plan[i].reflectionLevel;
-        if (thru) plan[i].ports = QVector<int>() << 1 << 2;
-        else if (plan[i].both) plan[i].ports = QVector<int>() << 1;
-    }
-    showPlan();
-    rebuildSteps();
-}
 
 void MainWindow::rebuildSteps()
 {

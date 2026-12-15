@@ -17,6 +17,8 @@
 struct SavedInstrumentState {
     QString startHz, stopHz, points, ifbw;
     QString correction, triggerSource, continuous;
+    QString trigScope;       // :TRIG:SCOP? on an ENA (ALL or ACTive)
+    bool sna = false;        // the saved command forms depend on the instrument family
     QString traceParam;      // the S-parameter PAR1 was showing before the calibration
     QString calType;         // ":SENS1:CORR:TYPE1?" before the run, e.g. "SOLT2,+1,+2,+0,+0"
     std::vector<int> calTypePorts;   // ports declared by that calibration type (empty if none)
@@ -37,11 +39,18 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna, int chan
     s.points = scpi.query(chp + ":SWE:POIN?");
     s.ifbw = scpi.query(chp + ":BAND:RES?");
     s.correction = scpi.query(chp + ":CORR:STAT?");
+    s.sna = isSna;
     s.triggerSource = scpi.query(":TRIG:SOUR?");
-    s.continuous = scpi.query(":INIT:CONT?");
+    // Trigger mode is per channel on an ENA; on the SNA it is one setting.
+    s.continuous = scpi.query(isSna ? QString(":INIT:CONT?")
+                                    : QString(":INIT%1:CONT?").arg(chan));
+    if (!isSna)
+        s.trigScope = scpi.query(":TRIG:SCOP?");
     // Reading raw data re-defines PAR1 for every S-parameter, which leaves the operator's trace
-    // showing something else. Remember what it was so it can be put back.
-    s.traceParam = scpi.query(":CALC:PAR1:DEF?");
+    // showing something else. Remember what it was so it can be put back. An ENA trace belongs to
+    // the channel, so the query must carry the channel number (an un-indexed :CALC: is channel 1).
+    s.traceParam = isSna ? scpi.query(":CALC:PAR1:DEF?")
+                         : scpi.query(QString(":CALC%1:PAR1:DEF?").arg(chan));
     // Which ports the instrument had declared as calibrated. Only the ENA family answers this; the
     // Siglent SNA rejects the header (-113) and would just stall a query.
     if (!isSna)
@@ -78,13 +87,18 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
     restore(chp + ":FREQ:STOP?", s.stopHz);
     restore(chp + ":SWE:POIN?", s.points);
     restore(chp + ":BAND:RES?", s.ifbw);
-    restore(":INIT:CONT?", s.continuous);
+    restore(s.sna ? QString(":INIT:CONT?") : QString(":INIT%1:CONT?").arg(chan), s.continuous);
     restore(":TRIG:SOUR?", s.triggerSource);
+    if (!s.sna)
+        restore(":TRIG:SCOP?", s.trigScope);
     // Put the operator's trace back, last, so it is what they see when the run ends.
     if (!s.traceParam.isEmpty()) {
-        const QString now = scpi.query(":CALC:PAR1:DEF?").trimmed();
+        const QString q = s.sna ? QString(":CALC:PAR1:DEF?")
+                                : QString(":CALC%1:PAR1:DEF?").arg(chan);
+        const QString now = scpi.query(q).trimmed();
         if (now.compare(s.traceParam.trimmed(), Qt::CaseInsensitive) != 0)
-            scpi.write(QString(":CALC:PAR1:DEF %1").arg(s.traceParam.trimmed()));
+            scpi.write(s.sna ? QString(":CALC:PAR1:DEF %1").arg(s.traceParam.trimmed())
+                             : QString(":CALC%1:PAR1:DEF %2").arg(chan).arg(s.traceParam.trimmed()));
     }
     if (restoreCorrection && !s.correction.isEmpty()) {
         const QString now = scpi.query(chp + ":CORR:STAT?").trimmed();
@@ -182,16 +196,18 @@ void CalWorker::run()
     // arrays (verified: writing ED=0.5 to CH1 and ED=0.25 to CH2 leaves both intact, and the
     // correction switch is per channel). The GUI therefore calibrates every channel in turn, one
     // worker per channel; cfg.channel names the one this worker owns.
-    int chan = 1;
-    if (isSna) {
+    // Both families carry several measurement channels, each with its own sweep and coefficients.
+    // The GUI gives every worker the channel it owns; without one, fall back to the active channel.
+    int chan = cfg.channel;
+    if (chan <= 0) {
         const int active = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
-        chan = (cfg.channel > 0) ? cfg.channel : ((active > 0) ? active : 1);
-        emit log(QString("SNA channel %1: %2 points, %3-%4 GHz")
-                 .arg(chan)
-                 .arg(scpi.query(QString(":SENS%1:SWE:POIN?").arg(chan)).toInt())
-                 .arg(scpi.query(QString(":SENS%1:FREQ:STAR?").arg(chan)).toDouble() / 1e9, 0, 'f', 3)
-                 .arg(scpi.query(QString(":SENS%1:FREQ:STOP?").arg(chan)).toDouble() / 1e9, 0, 'f', 3));
+        chan = (active > 0) ? active : 1;
     }
+    emit log(QString("%1 channel %2: %3 points, %4-%5 GHz")
+             .arg(isSna ? "SNA" : "ENA").arg(chan)
+             .arg(scpi.query(QString(":SENS%1:SWE:POIN?").arg(chan)).toInt())
+             .arg(scpi.query(QString(":SENS%1:FREQ:STAR?").arg(chan)).toDouble() / 1e9, 0, 'f', 3)
+             .arg(scpi.query(QString(":SENS%1:FREQ:STOP?").arg(chan)).toDouble() / 1e9, 0, 'f', 3));
     const QString chp = sensPath(chan);
 
     // Capture the analyzer's sweep state now, before any of it is changed.
@@ -238,7 +254,15 @@ void CalWorker::run()
     // that was already finished, so reads came back one standard late; free-running reads with a
     // settle wait were correct every time. The ENA keeps its verified manual-trigger path.
     scpi.write(isSna ? ":TRIG:SOUR INT" : ":TRIG:SOUR MAN");
-    scpi.write(":INIT:CONT 1");
+    if (isSna) {
+        scpi.write(":INIT:CONT 1");
+    } else {
+        // One trigger source serves every channel. Scope ALL makes TRIG:SING sweep every channel in
+        // the Initiate state; the target channel is put in continuous mode so it is one of them even
+        // when it is not the active channel (the scope may also have been left on ACTive).
+        scpi.write(":TRIG:SCOP ALL");
+        scpi.write(QString(":INIT%1:CONT 1").arg(chan));
+    }
     QThread::msleep(300);
 
     // ---------- frequency axis ----------
@@ -247,7 +271,8 @@ void CalWorker::run()
     // different channel were calibrated.
     std::vector<double> freqs;
     {
-        QString txt = isSna ? scpi.query(chp + ":FREQ:DATA?") : scpi.query(":CALC:DATA:XAXIS?");
+        QString txt = isSna ? scpi.query(chp + ":FREQ:DATA?")
+                            : scpi.query(QString(":CALC%1:DATA:XAXIS?").arg(chan));
         QStringList xs = txt.split(',', QString::SkipEmptyParts);
         for (int i = 0; i < xs.size(); i++) freqs.push_back(xs.at(i).toDouble());
     }
@@ -294,7 +319,7 @@ void CalWorker::run()
         // The ENA ignores the argument of :SENS:DATA:CORR? and returns the selected trace, so PAR1
         // has to be re-defined first. The SNA honours the argument, so its display is left alone.
         if (!isSna) {
-            scpi.write(QString(":CALC:PAR1:DEF %1").arg(sparam));
+            scpi.write(QString(":CALC%1:PAR1:DEF %2").arg(chan).arg(sparam));
             scpi.write("TRIG:SING");
             scpi.query("*OPC?");
             QThread::msleep(120);
@@ -691,7 +716,7 @@ void CalWorker::run()
     // One channel carries one calibration type: measured on this unit, a transmission term written
     // alongside SOLT1 is stored but NOT applied (corrected S21 stayed at the raw value). Say so when
     // this channel also measures a transmission path, so nobody assumes it was corrected.
-    if (okPorts.size() == 1) {
+    if (isSna && okPorts.size() == 1) {
         const int p = okPorts[0];
         const int other = (p == 1) ? 2 : 1;
         const QString txy = scpi.query(QString("%1:DATA:CORR? S%2%3").arg(chp).arg(other).arg(p));
