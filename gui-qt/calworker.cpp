@@ -255,6 +255,23 @@ void CalWorker::run()
              .arg(actualStart.toDouble() / 1e6, 0, 'f', 3)
              .arg(actualStop.toDouble() / 1e6, 0, 'f', 3)
              .arg(actualIfbw).arg(sweepS, 0, 'f', 3));
+    // A low IFBW sweep is slow: 51 s at 1601 points / 30 Hz, against a link opened with a 15 s I/O
+    // timeout. TRIG:SING and *OPC? do not return until the sweep is done, so a too-short timeout
+    // loses the answer and the channel looks like it has no data. Reopen the link with a timeout
+    // that covers several sweeps before any measurement.
+    {
+        const int wantMs = qMax(15000, (int)(sweepS * 3000.0) + 5000);
+        if (wantMs > 15000) {
+            emit log(QString("sweep %1 s: reopening the VNA link with a %2 s I/O timeout")
+                     .arg(sweepS, 0, 'f', 3).arg(wantMs / 1000.0, 0, 'f', 0));
+            scpi.close();
+            if (!scpi.connectAuto(cfg.host, cfg.siclDevice, cfg.vxiDevice, cfg.port, wantMs)) {
+                emit error("cannot reopen the VNA link with a longer timeout");
+                emit finished(false, "reconnect failed");
+                return;
+            }
+        }
+    }
     if (actualPoints < 2) {
         emit error(QString("instrument reports %1 sweep points").arg(actualPoints));
         emit finished(false, "bad point count");
