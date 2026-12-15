@@ -730,7 +730,17 @@ void MainWindow::onStepDone(int index, bool ok)
 
 void MainWindow::onFinished(bool ok, const QString &message)
 {
-    if (workerThread) { workerThread->quit(); workerThread = 0; worker = 0; }
+    if (workerThread) {
+        QThread *t = workerThread;
+        workerThread = 0;
+        worker = 0;
+        t->quit();
+        // `finished` is emitted before run() returns, and the instrument state (trace, trace count,
+        // trigger scope, active channel) is restored by the worker's state guard while it unwinds.
+        // Wait for that to finish: otherwise the last channel's restore is cut off by the process
+        // exiting right after the chain reports completion.
+        t->wait();
+    }
 
     // Move on to the next channel only if this one succeeded; otherwise stop the whole run so the
     // operator sees exactly where it failed.

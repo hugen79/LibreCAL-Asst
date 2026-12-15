@@ -18,6 +18,8 @@ struct SavedInstrumentState {
     QString startHz, stopHz, points, ifbw;
     QString correction, triggerSource, continuous;
     QString trigScope;       // :TRIG:SCOP? on an ENA (ALL or ACTive)
+    QString activeChan;      // :SERV:CHAN:ACTIVE? before the run (ENA)
+    QString traceCount;      // :CALC<ch>:PAR:COUN? before the run (ENA, narrowed for speed)
     bool sna = false;        // the saved command forms depend on the instrument family
     QString traceParam;      // the S-parameter PAR1 was showing before the calibration
     QString calType;         // ":SENS1:CORR:TYPE1?" before the run, e.g. "SOLT2,+1,+2,+0,+0"
@@ -44,8 +46,11 @@ static SavedInstrumentState saveInstrumentState(Scpi &scpi, bool isSna, int chan
     // Trigger mode is per channel on an ENA; on the SNA it is one setting.
     s.continuous = scpi.query(isSna ? QString(":INIT:CONT?")
                                     : QString(":INIT%1:CONT?").arg(chan));
-    if (!isSna)
+    if (!isSna) {
         s.trigScope = scpi.query(":TRIG:SCOP?");
+        s.activeChan = scpi.query(":SERV:CHAN:ACTIVE?");
+        s.traceCount = scpi.query(QString(":CALC%1:PAR:COUN?").arg(chan));
+    }
     // Reading raw data re-defines PAR1 for every S-parameter, which leaves the operator's trace
     // showing something else. Remember what it was so it can be put back. An ENA trace belongs to
     // the channel, so the query must carry the channel number (an un-indexed :CALC: is channel 1).
@@ -89,8 +94,10 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
     restore(chp + ":BAND:RES?", s.ifbw);
     restore(s.sna ? QString(":INIT:CONT?") : QString(":INIT%1:CONT?").arg(chan), s.continuous);
     restore(":TRIG:SOUR?", s.triggerSource);
-    if (!s.sna)
+    if (!s.sna) {
         restore(":TRIG:SCOP?", s.trigScope);
+        restore(QString(":CALC%1:PAR:COUN?").arg(chan), s.traceCount);
+    }
     // Put the operator's trace back, last, so it is what they see when the run ends.
     if (!s.traceParam.isEmpty()) {
         const QString q = s.sna ? QString(":CALC:PAR1:DEF?")
@@ -104,6 +111,11 @@ static void restoreInstrumentState(Scpi &scpi, const SavedInstrumentState &s, bo
         const QString now = scpi.query(chp + ":CORR:STAT?").trimmed();
         if (now != s.correction.trimmed())
             scpi.write(QString("%1:CORR:STAT %2").arg(chp).arg(s.correction));
+    }
+    // Put the operator's active channel back last, so the front panel ends where they left it.
+    if (!s.sna && !s.activeChan.isEmpty()) {
+        if (scpi.query(":SERV:CHAN:ACTIVE?").trimmed() != s.activeChan.trimmed())
+            scpi.write(QString(":DISP:WIND%1:ACT").arg(s.activeChan.toInt()));
     }
 }
 
@@ -235,7 +247,7 @@ void CalWorker::run()
     // Everything below reads the current values and uses them as-is.
     const int actualPoints = scpi.query(chp + ":SWE:POIN?").toInt();
     const double sweepS = scpi.query(chp + ":SWE:TIME?").toDouble();
-    const int actualIfbw = scpi.query(chp + ":BAND:RES?").toInt();
+    const int actualIfbw = qRound(scpi.query(chp + ":BAND:RES?").toDouble());
     const QString actualStart = scpi.query(chp + ":FREQ:STAR?");
     const QString actualStop = scpi.query(chp + ":FREQ:STOP?");
     emit log(QString("using instrument sweep: %1 points, %2 MHz - %3 MHz, IFBW %4 Hz, %5 s/sweep")
@@ -257,11 +269,16 @@ void CalWorker::run()
     if (isSna) {
         scpi.write(":INIT:CONT 1");
     } else {
-        // One trigger source serves every channel. Scope ALL makes TRIG:SING sweep every channel in
-        // the Initiate state; the target channel is put in continuous mode so it is one of them even
-        // when it is not the active channel (the scope may also have been left on ACTive).
-        scpi.write(":TRIG:SCOP ALL");
+        // One trigger source serves every channel. Narrow the trigger scope to the active channel
+        // and make the channel being calibrated active, so TRIG:SING sweeps only that channel;
+        // otherwise every other channel in the Initiate state sweeps too (5.2 s per sweep at 1601
+        // points / 300 Hz, once per stimulus port).
+        scpi.write(QString(":DISP:WIND%1:ACT").arg(chan));
+        scpi.write(":TRIG:SCOP ACT");
         scpi.write(QString(":INIT%1:CONT 1").arg(chan));
+        // One trace is enough for the raw reads. Left at the operator's traces, every TRIG:SING
+        // would sweep one stimulus port per displayed trace (CH3 has four). Restored at the end.
+        scpi.write(QString(":CALC%1:PAR:COUN 1").arg(chan));
     }
     QThread::msleep(300);
 
