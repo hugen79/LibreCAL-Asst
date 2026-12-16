@@ -174,3 +174,8 @@ librecal-asst.exe --selftest <ip> 9,17 --calibrate ^
 - LibreCAL 的 FACTORY 系数覆盖约 9 kHz–8.5 GHz（本模块）；超出范围的扫描会被拒绝并提示。
 - 切换标准件后等待 300 ms（E5071C）/ 900 ms（SNA），期间检查幅度是否合理；Python 驱动默认
   等待 3 秒（直通 5 秒）并在幅度异常时重试。
+
+## 许可
+
+本项目以 GPL-3.0 发布，见根目录 [LICENSE](../LICENSE)。GUI 使用的 LibreCAL 图标来自
+[jankae/LibreCAL](https://github.com/jankae/LibreCAL)（同为 GPL-3.0）。

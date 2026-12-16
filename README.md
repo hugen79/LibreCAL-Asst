@@ -182,3 +182,11 @@ box comes back unchanged. They need no hardware.
   pass `isolation=` to `solve_ports` if a setup needs it.
 - 1.5 MHz IFBW is fast but produces single-point outliers up to 0.29. Prefer 300 Hz or 70 kHz for measurements
   that must be accurate point by point.
+
+## License
+
+LibreCAL-Asst is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, version 3. See [LICENSE](LICENSE).
+
+It interfaces with the [LibreCAL](https://github.com/jankae/LibreCAL) project (GPL-3.0) and includes its
+icon files under `gui-qt/resources/`.

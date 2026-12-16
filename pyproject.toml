@@ -8,8 +8,18 @@ version = "1.0.0"
 description = "Per-point VNA calibration driven by a LibreCAL module (E5071C and Siglent SNA control included)"
 readme = "README.md"
 requires-python = ">=3.9"
-license = {text = "MIT"}
+license = {text = "GPL-3.0"}
+authors = [{name = "hugen79"}]
+keywords = ["vna", "calibration", "librecal", "e5071c", "sna5000x", "scpi"]
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Programming Language :: Python :: 3",
+]
 dependencies = ["pyvisa>=1.13", "pyvisa-py>=0.7", "pyserial>=3.5"]
+
+[project.urls]
+Homepage = "https://github.com/hugen79/LibreCAL-Asst"
+Repository = "https://github.com/hugen79/LibreCAL-Asst"
 
 [tool.setuptools.packages.find]
 include = ["librecal_asst*"]
