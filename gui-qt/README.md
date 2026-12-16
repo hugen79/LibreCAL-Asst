@@ -6,6 +6,16 @@
 界面跟随系统语言自动切换中英文；exe 与窗口使用 LibreCAL 官方图标
 （`resources/librecal.icns` / `librecal.svg`，取自 [jankae/LibreCAL](https://github.com/jankae/LibreCAL)）。
 
+## 使用说明书
+
+中英文对照使用说明书：
+
+- `docs/user-manual-zh-en.md` — Markdown 源文件
+- `docs/Librecal-ENA-User-Manual-zh-en.docx` — Word 版
+- `docs/Librecal-ENA-User-Manual-zh-en.pdf` — PDF 版
+
+发布目录 `deploy\` 中也附有 Word 与 PDF 版本。
+
 ## 两种交付形态
 
 | 形态 | 文件 | 说明 |
