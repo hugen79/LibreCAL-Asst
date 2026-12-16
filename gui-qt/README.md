@@ -22,7 +22,7 @@
 | 形态 | 文件 | 说明 |
 |---|---|---|
 | 文件夹部署 | `deploy\` 整个目录 | 解压即用，启动最快 |
-| 单文件 | `librecal-asst-standalone.exe`（约 28 MB） | 双击即用，首次运行解压到 `%TEMP%\LibreCALAsst-<id>` |
+| 单文件 | `librecal-asst-standalone.exe`（约 22 MB） | 双击即用，首次运行解压到 `%TEMP%\LibreCALAsst-<id>` |
 
 单文件用「自解压启动器」实现：Qt 是共享构建，无法静态链接，所以 `launcher.exe` 把整个
 `deploy` 目录附加在自己尾部（见 `launcher.cpp` 里的布局说明），运行时还原到临时目录再启动。
@@ -43,18 +43,34 @@ mingw32-make -j4
 windeployqt --no-translations release\librecal-asst.exe
 ```
 
-产物在 `release\`（开发）与 `deploy\`（发布）。发布目录约 27 MB：
+产物在 `release\`（开发）与 `deploy\`（发布）。发布目录约 22 MB，只需要：
 
 ```
 librecal-asst.exe          主程序
 Qt5Core.dll Qt5Gui.dll    Qt 运行时
-Qt5Widgets.dll Qt5Network.dll Qt5SerialPort.dll Qt5Svg.dll
+Qt5Widgets.dll Qt5Network.dll Qt5SerialPort.dll
 libgcc_s_dw2-1.dll libstdc++-6.dll libwinpthread-1.dll
 platforms\qwindows.dll    平台插件（必需）
-imageformats\*.dll        少量图标格式
+imageformats\qico.dll     内嵌 ICO 窗口图标
 ```
 
-`opengl32sw.dll`（15 MB 软件 OpenGL 回退）已移除：程序只用经典控件，不需要它。
+`windeployqt` 默认会额外带上一批本程序用不到的文件：
+
+- `libEGL.dll`、`libGLESV2.dll`、`D3Dcompiler_47.dll` —— Qt 的 ANGLE（Direct3D 上的
+  OpenGL ES）后端。程序只用经典 QWidget，走 raster 绘制，从不创建 OpenGL 上下文；这是
+  Qt 的默认渲染后端随部署带出来的，用 `windeployqt --no-angle --no-system-d3d-compiler`
+  即可不带。
+- `opengl32sw.dll`（15 MB 软件 OpenGL 回退）、`Qt5Svg.dll`、`iconengines\qsvgicon.dll`、
+  `imageformats\qsvg/qjpeg/qgif/...`、`bearer\*`。窗口图标是 exe 资源和内嵌 ICO，
+  不需要 SVG / JPEG。
+
+最小部署可用：
+
+```
+windeployqt --no-translations --no-angle --no-system-d3d-compiler --no-opengl-sw release\librecal-asst.exe
+# 再删除用不到的 SVG / 额外图片格式 / bearer 插件
+```
+
 
 图标由 `resources/appicon.rc` 嵌进 exe（资源管理器显示），`resources/icons.qrc` 提供窗口图标。
 
@@ -73,7 +89,7 @@ python pack_standalone.py
 
 1. **仪器 (VNA)** — IP、SICL-LAN、VXI-11、Socket 端口；「读取仪器设置」读出点数/IFBW
 2. **LibreCAL** — 串口与系数集
-3. **校准端口** — 默认勾选仪器正在测量的端口；与仪器不一致时右侧给出警告
+3. **校准项目** — 自动检测全部通道与端口，显示点数 / IFBW，边框颜色表示校准类型；运行时全部校准
 4. **测量步骤** — 每个标准件的连接提示与实时状态（待测量 / 测量中 / 已测量 / 失败）
 5. **运行日志** — 逐步输出，包括实测幅度、求解结果、每对直通的最差误差
 
