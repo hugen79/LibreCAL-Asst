@@ -1,11 +1,15 @@
-"""Command line for the AV3629A.
+"""
+Command line for the verified workflows.
 
-    python -m librecal_ena.av3629a.cli info --host <ip>
-    python -m librecal_ena.av3629a.cli calibrate --host <ip> --ports 1,2 --points 201 --ifbw 300 \
-        --coefficients data/factory-cache.json --out data/cal-av.json
-    python -m librecal_ena.av3629a.cli verify --result data/cal-av.json
+    python -m librecal_asst.e5071c.cli calibrate --resource TCPIP0::<vna-ip>::inst0::INSTR \
+        --librecal COM5 --ports 1,2,3,4 --points 201 --ifbw 300 --out cal.json
 
-The instrument's SCPI service listens on port 1024, not the usual 5025; both are configurable.
+    python -m librecal_asst.e5071c.cli verify --result cal.json        # re-check a saved calibration
+    python -m librecal_asst.e5071c.cli info                            # identify both instruments
+
+`calibrate` runs the full cycle described in librecal_asst/calibration.py and reports the through error.
+The VNA address comes from --resource, else $LIBRECAL_ASST_RESOURCE; there is no built-in default because the
+address belongs to the installation.
 """
 from __future__ import annotations
 
@@ -14,32 +18,23 @@ import json
 import os
 import sys
 
-from ..calibration import calibrate, load_truth, verify
-from ..coeffcache import cache_coefficients
-from ..coeffcache import coefficient_source
+from ..calibration import calibrate, load_truth, verify, SETTLE_S
+from ..coeffcache import cache_coefficients as _cache_coefficients
+from ..coeffcache import coefficient_source as _coefficient_source
 from ..librecal import LibreCAL
 from ..solvers import PortTerms
-from .instrument import AV3629A
+from .instrument import E5071C
 
-DEFAULT_HOST = os.environ.get('LIBRECAL_AV_HOST', '')
-DEFAULT_PORT = int(os.environ.get('LIBRECAL_AV_PORT', '1024'))
-
-
-def _open(args) -> AV3629A:
-    return AV3629A(args.host, args.port)
+DEFAULT_RESOURCE = os.environ.get('LIBRECAL_ASST_RESOURCE', '')
 
 
 def cmd_info(args) -> int:
-    vna = _open(args)
+    vna = E5071C(args.resource)
     try:
         print('VNA :', vna.identify())
         print(f'      {vna.points()} points, IFBW {vna.ifbw()} Hz, sweep {vna.sweep_time():.3f} s')
-        print(f'      correction {"on" if vna.correction_on() else "off"}, method {vna.correction_type()}')
-        try:
-            print(f'      error arrays: {"present" if vna.has_error_arrays() else "absent"}')
-        except Exception as exc:
-            print(f'      error arrays: cannot tell ({exc})')
-        print('      measurements:', ', '.join(f'{k}' for k in sorted(vna.measurements())))
+        print(f'      correction {"on" if vna.correction_on() else "off"}, '
+              f'type {vna.correction_type()}')
     finally:
         vna.close()
     cal = LibreCAL.open(args.librecal)
@@ -48,38 +43,33 @@ def cmd_info(args) -> int:
         print('LCAL:', info['idn'])
         print(f'      {info["ports"]} ports, {info["temperature"]:.1f} C, '
               f'{"stable" if info["stable"] else "not stable"}')
+        print('      sets:', ', '.join(cal.coefficient_sets()))
     finally:
         cal.release()
         cal.close()
     return 0
 
 
-def _names(ports) -> list[str]:
-    pairs = [(a, b) for a in ports for b in ports if a < b]
-    n = [f'P{p}_{s}' for p in ports for s in ('OPEN', 'SHORT', 'LOAD')]
-    return n + [f'P{a}{b}_THROUGH' for a, b in pairs]
-
-
 def cmd_calibrate(args) -> int:
     ports = tuple(int(p) for p in args.ports.split(','))
-    if ports != (1, 2):
-        print('AV3629A is a two-port instrument; --ports must be 1,2')
-        return 2
+    pairs = [(a, b) for a in ports for b in ports if a < b]
+    names = [f'P{p}_{s}' for p in ports for s in ('OPEN', 'SHORT', 'LOAD')]
+    names += [f'P{a}{b}_THROUGH' for a, b in pairs]
 
     if args.coefficients:
-        source = coefficient_source(args.coefficients)
+        source = _coefficient_source(args.coefficients)
         print(f'using cached coefficients from {args.coefficients}')
     else:
         cal = LibreCAL.open(args.librecal)
         try:
             print('reading LibreCAL FACTORY coefficients ...')
-            cache_coefficients(cal, _names(ports), args.cache)
+            _cache_coefficients(cal, names, args.cache)
         finally:
             cal.release()
             cal.close()
-        source = coefficient_source(args.cache)
+        source = _coefficient_source(args.cache)
 
-    vna = _open(args)
+    vna = E5071C(args.resource)
     cal = LibreCAL.open(args.librecal)
     try:
         res = calibrate(vna, cal, source, ports=ports, points=args.points, ifbw=args.ifbw)
@@ -91,9 +81,9 @@ def cmd_calibrate(args) -> int:
         print('FAILED:', res.message)
         return 1
     with open(args.out, 'w') as fh:
-        json.dump({'instrument': 'AV3629A', 'ports': list(ports), 'points': args.points,
-                   'ifbw': args.ifbw, 'readback_mismatches': res.readback_mismatches,
-                   'selfcheck': dict(res.selfcheck),
+        json.dump({'ports': list(ports), 'points': args.points, 'ifbw': args.ifbw,
+                   'readback_mismatches': res.readback_mismatches,
+                   'selfcheck': {k: v for k, v in res.selfcheck.items()},
                    'verify': {k: [[m, x] for m, x in v] for k, v in res.verify.items()},
                    'terms': {f'{kind}_{r}{s}': [[z.real, z.imag] for z in vals]
                              for kind, r, s, vals in res.terms.terms_for_write()}}, fh)
@@ -106,16 +96,26 @@ def cmd_verify(args) -> int:
         saved = json.load(fh)
     ports = tuple(saved['ports'])
     pairs = [(a, b) for a in ports for b in ports if a < b]
-    source = coefficient_source(args.coefficients)
+    names = [f'P{p}_{s}' for p in ports for s in ('OPEN', 'SHORT', 'LOAD')]
+    names += [f'P{a}{b}_THROUGH' for a, b in pairs]
 
-    vna = _open(args)
+    cal = LibreCAL.open(args.librecal)
+    try:
+        names_cached = _coefficient_source(args.coefficients)
+    except (OSError, KeyError):
+        print(f'{args.coefficients} is missing; it must hold the FACTORY data for these ports')
+        return 1
+    cal.release()
+    cal.close()
+
+    vna = E5071C(args.resource)
     cal = LibreCAL.open(args.librecal)
     try:
         points = saved['points']
         ifbw = saved.get('ifbw') or None
         vna.set_sweep(points, ifbw)
         freqs = vna.axis()
-        truth = load_truth(freqs, source, ports, pairs)
+        truth = load_truth(freqs, names_cached, ports, pairs)
         t = PortTerms(freqs, ports)
         for p in ports:
             t.ed[p] = [complex(*v) for v in saved['terms'][f'ED_{p}{p}']]
@@ -142,11 +142,10 @@ def cmd_verify(args) -> int:
 
 def main(argv=None) -> int:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--host', default=DEFAULT_HOST)
-    common.add_argument('--port', type=int, default=DEFAULT_PORT)
+    common.add_argument('--resource', default=DEFAULT_RESOURCE)
     common.add_argument('--librecal', default='COM5')
 
-    ap = argparse.ArgumentParser(prog='librecal-av3629a', description=__doc__,
+    ap = argparse.ArgumentParser(prog='librecal-asst', description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
 
@@ -154,12 +153,12 @@ def main(argv=None) -> int:
                    help='identify the VNA and the LibreCAL').set_defaults(func=cmd_info)
 
     c = sub.add_parser('calibrate', parents=[common], help='run the full calibration cycle')
-    c.add_argument('--ports', default='1,2')
+    c.add_argument('--ports', default='1,2,3,4', help='e.g. 1,2 / 1,2,3 / 1,2,3,4')
     c.add_argument('--points', type=int, default=201)
-    c.add_argument('--ifbw', type=int, default=None)
-    c.add_argument('--cache', default='factory-cache.json')
-    c.add_argument('--coefficients', default=None)
-    c.add_argument('--out', default='calibration-av.json')
+    c.add_argument('--ifbw', type=int, default=None, help='IF bandwidth in Hz (omit to keep the current)')
+    c.add_argument('--cache', default='factory-cache.json', help='where to store the FACTORY coefficients')
+    c.add_argument('--coefficients', default=None, help='use this cached file instead of reading the LibreCAL')
+    c.add_argument('--out', default='calibration.json')
     c.set_defaults(func=cmd_calibrate)
 
     v = sub.add_parser('verify', parents=[common],
@@ -169,8 +168,9 @@ def main(argv=None) -> int:
     v.set_defaults(func=cmd_verify)
 
     args = ap.parse_args(argv)
-    if not args.host:
-        ap.error('no VNA address: pass --host <ip> or set LIBRECAL_AV_HOST')
+    if not args.resource:
+        ap.error('no VNA address: pass --resource TCPIP0::<ip>::inst0::INSTR '
+                 'or set LIBRECAL_ASST_RESOURCE')
     return args.func(args)
 
 

@@ -6,7 +6,7 @@ CONFIG += c++11
 # still work because they attach to the parent console when one exists.
 CONFIG -= console
 CONFIG += windows
-TARGET = librecal-gui
+TARGET = librecal-asst
 TEMPLATE = app
 
 SOURCES += main.cpp mainwindow.cpp calworker.cpp instrumentreader.cpp scpi.cpp vxi11.cpp selftest.cpp diagqueries.cpp serialcal.cpp solver.cpp coeffcache.cpp

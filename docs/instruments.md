@@ -149,9 +149,9 @@ the driver, and it should keep its readback contract on every model:
 A proposed split:
 
 ```
-librecal_ena/vna/base.py          the interface above, plus a capability flag
-librecal_ena/vna/e5071c.py        current instrument.py, moved
-librecal_ena/vna/pna.py           E8358A (and other PNA models)
+librecal_asst/vna/base.py          the interface above, plus a capability flag
+librecal_asst/vna/e5071c.py        current instrument.py, moved
+librecal_asst/vna/pna.py           E8358A (and other PNA models)
 ```
 
 Each driver declares whether it can write coefficients. With `can_write_terms = False` (E5062A),

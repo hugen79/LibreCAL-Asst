@@ -10,7 +10,7 @@ release/
 deploy/
 launcher.exe
 launcher_icon.res
-librecal-ena-standalone.exe
+librecal-asst-standalone.exe
 
 *.zip
 

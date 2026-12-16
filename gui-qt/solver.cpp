@@ -1,5 +1,5 @@
 // Complex arithmetic and the per-point 3-term / 12-term solvers.
-// Translated from librecal_ena/solvers.py and mathx.py; no external math library.
+// Translated from librecal_asst/solvers.py and mathx.py; no external math library.
 #include "solver.h"
 
 #include <cmath>

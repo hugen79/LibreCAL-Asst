@@ -4,7 +4,7 @@ No GUI toolkit is needed: this is a stdlib http.server that serves one HTML page
 endpoints. Open http://127.0.0.1:8765 locally, or bind to 0.0.0.0 and open http://<host-ip>:8765 from another
 machine on the network.
 
-The calibration itself is the verified `calibrate()` from librecal_ena.calibration; this module only adds
+The calibration itself is the verified `calibrate()` from librecal_asst.calibration; this module only adds
 config, progress streaming and a browser front end styled after LibreVNA's electronic calibration dialog.
 """
 from __future__ import annotations
@@ -19,10 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from librecal_ena.calibration import calibrate
-from librecal_ena.coeffcache import coefficient_source
-from librecal_ena.e5071c.instrument import E5071C
-from librecal_ena.librecal import LibreCAL, find_librecal
+from librecal_asst.calibration import calibrate
+from librecal_asst.coeffcache import coefficient_source
+from librecal_asst.e5071c.instrument import E5071C
+from librecal_asst.librecal import LibreCAL, find_librecal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -38,7 +38,7 @@ class App:
     def __init__(self):
         self.lock = threading.RLock()
         self.config = {
-            'resource': os.environ.get('LIBRECAL_ENA_RESOURCE', ''),
+            'resource': os.environ.get('LIBRECAL_ASST_RESOURCE', ''),
             'librecal': find_librecal() or 'COM5',
             'ports': '1,2,3,4',
             'points': 201,
@@ -145,7 +145,7 @@ HTML = r'''<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LibreCAL 电子校准 · E5071C</title>
+<title>LibreCAL-Asst · E5071C</title>
 <style>
   * { box-sizing:border-box; }
   body { margin:0; background:#171c22; color:#e6edf3;
@@ -193,7 +193,7 @@ HTML = r'''<!doctype html>
 </head>
 <body>
 <div class="wrap">
-  <h1>LibreCAL 电子校准 · Agilent E5071C</h1>
+  <h1>LibreCAL-Asst · Agilent E5071C</h1>
 
   <fieldset>
     <legend>连接与扫描设置</legend>
@@ -434,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='LibreCAL electronic calibration GUI for the E5071C')
+    ap = argparse.ArgumentParser(description='LibreCAL-Asst electronic calibration GUI for the E5071C')
     ap.add_argument('--bind', default='127.0.0.1', help='bind address; use 0.0.0.0 for network access')
     ap.add_argument('--port', type=int, default=8765, help='HTTP port')
     ap.add_argument('--vna', default='', help='initial VNA address')
@@ -443,7 +443,7 @@ def main():
     if args.vna:
         app.config['resource'] = args.vna
     url = f'http://{"127.0.0.1" if args.bind == "0.0.0.0" else args.bind}:{args.port}'
-    print(f'LibreCAL GUI: {url}')
+    print(f'LibreCAL-Asst: {url}')
     print(f'VNA address : {app.config["resource"] or "(set in the page)"}')
     print(f'LibreCAL    : {app.config["librecal"]}')
     if args.bind == '0.0.0.0':

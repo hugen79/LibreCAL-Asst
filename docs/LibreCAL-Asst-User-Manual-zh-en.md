@@ -1,10 +1,10 @@
-# LibreCAL-ENA 电子校准软件 使用说明书 / User Manual
+# LibreCAL-Asst 使用说明书 / User Manual
 
 > 本文件包含完整的中文与英文说明。English version starts in Part 2.
 
 ## Part 1 · 中文
 
-# LibreCAL-ENA 电子校准软件 使用说明书
+# LibreCAL-Asst 使用说明书
 
 ## 图形界面版 · E5071C / Siglent SNA5000X 系列
 
@@ -13,9 +13,9 @@
 
 ## 1  概述
 
-LibreCAL-ENA 用 LibreCAL 电子校准件对矢量网络分析仪（VNA）做逐点校准：软件控制模块切换 OPEN / SHORT / LOAD / THRU 标准，读出每个频率点上 VNA 的原始测量值，结合模块自带的 FACTORY 参考数据逐点求解 VNA 的误差模型，再把误差系数写入 VNA，由 VNA 自己修正后续测量。
+LibreCAL-Asst 用 LibreCAL 电子校准件对矢量网络分析仪（VNA）做逐点校准：软件控制模块切换 OPEN / SHORT / LOAD / THRU 标准，读出每个频率点上 VNA 的原始测量值，结合模块自带的 FACTORY 参考数据逐点求解 VNA 的误差模型，再把误差系数写入 VNA，由 VNA 自己修正后续测量。
 
-本说明书适用于图形界面版（librecal-gui.exe）。项目同时提供 Python 命令行版本，用法见仓库 README。
+本说明书适用于图形界面版（librecal-asst.exe）。项目同时提供 Python 命令行版本，用法见仓库 README。
 
 主要特点：
 
@@ -42,7 +42,7 @@ LibreCAL-ENA 用 LibreCAL 电子校准件对矢量网络分析仪（VNA）做逐
 ## 2  运行环境与文件
 
 - 操作系统：Windows XP 至 Windows 11（Qt 5.5.1 构建）。
-- 交付形式：Librecal-ENA-GUI.zip。解压后运行 librecal-gui.exe；exe 依赖同目录的 Qt DLL 和 platforms/qwindows.dll，请整体解压，不要只复制 exe。
+- 交付形式：LibreCAL-Asst-GUI.zip。解压后运行 librecal-asst.exe；exe 依赖同目录的 Qt DLL 和 platforms/qwindows.dll，请整体解压，不要只复制 exe。
 - 不需要安装 Python、浏览器或驱动（LibreCAL 为 USB CDC 串口设备）。
 - 界面语言跟随系统区域设置：中文区域显示中文，其他显示英文。
 
@@ -151,19 +151,19 @@ LibreCAL-ENA 用 LibreCAL 电子校准件对矢量网络分析仪（VNA）做逐
 同一个 exe 支持无人值守测试。可用 --log <文件> 输出；环境变量 LIBRECAL_LOG=<文件> 可保存 GUI 运行日志。
 
 ```
-librecal-gui.exe --host <IP> --dump-plan --log plan.txt
+librecal-asst.exe --host <IP> --dump-plan --log plan.txt
     只读取仪器并打印检测到的校准计划，不写入仪器。
 
-librecal-gui.exe --host <IP> --run-plan --log run.txt
+librecal-asst.exe --host <IP> --run-plan --log run.txt
     读取并直接按计划执行校准（无交互、自动确认）。
 
-librecal-gui.exe --selftest <IP> 9,17
+librecal-asst.exe --selftest <IP> 9,17
     连接仪器与 LibreCAL，查询关键 SCPI（型号、端口数、点数等）。
 
-librecal-gui.exe --selftest <IP> 9,17 --diag
+librecal-asst.exe --selftest <IP> 9,17 --diag
     打印诊断查询返回（含通道列表）。
 
-librecal-gui.exe --selftest <IP> 9,17 --calibrate --ports 1,2 --points 201 --ifbw 300
+librecal-asst.exe --selftest <IP> 9,17 --calibrate --ports 1,2 --points 201 --ifbw 300
     直接运行一次校准（自检用）。
 ```
 
@@ -215,7 +215,7 @@ librecal-gui.exe --selftest <IP> 9,17 --calibrate --ports 1,2 --points 201 --ifb
 
 ## Part 2 · English
 
-# LibreCAL-ENA Electronic Calibration Software — User Manual
+# LibreCAL-Asst — User Manual
 
 ## Graphical interface · E5071C / Siglent SNA5000X series
 
@@ -224,9 +224,9 @@ librecal-gui.exe --selftest <IP> 9,17 --calibrate --ports 1,2 --points 201 --ifb
 
 ## 1  Overview
 
-LibreCAL-ENA calibrates a vector network analyzer (VNA) point by point with a LibreCAL electronic calibration module: the software switches the module through OPEN / SHORT / LOAD / THRU, reads the VNA's raw measurement at every frequency point, solves the VNA error model against the module's FACTORY reference data point by point, and writes the error terms into the VNA, which then applies the correction itself.
+LibreCAL-Asst calibrates a vector network analyzer (VNA) point by point with a LibreCAL electronic calibration module: the software switches the module through OPEN / SHORT / LOAD / THRU, reads the VNA's raw measurement at every frequency point, solves the VNA error model against the module's FACTORY reference data point by point, and writes the error terms into the VNA, which then applies the correction itself.
 
-This manual covers the graphical version (librecal-gui.exe). A Python command-line version is also included in the repository; see the project README.
+This manual covers the graphical version (librecal-asst.exe). A Python command-line version is also included in the repository; see the project README.
 
 Main features:
 
@@ -253,7 +253,7 @@ Other models and port options are not verified. Devices such as the AV3629A can 
 ## 2  Environment and files
 
 - Operating system: Windows XP through Windows 11 (built with Qt 5.5.1).
-- Delivery: Librecal-ENA-GUI.zip. Extract it and run librecal-gui.exe; the exe needs the Qt DLLs and platforms/qwindows.dll next to it, so extract the whole folder and never copy the exe alone.
+- Delivery: LibreCAL-Asst-GUI.zip. Extract it and run librecal-asst.exe; the exe needs the Qt DLLs and platforms/qwindows.dll next to it, so extract the whole folder and never copy the exe alone.
 - No Python, browser or driver installation is needed (LibreCAL is a USB CDC serial device).
 - The interface language follows the system locale: Chinese locale shows Chinese, otherwise English.
 
@@ -362,19 +362,19 @@ Notes:
 The same exe supports unattended tests. Use --log <file> for output; the LIBRECAL_LOG=<file> environment variable saves the GUI run log.
 
 ```
-librecal-gui.exe --host <IP> --dump-plan --log plan.txt
+librecal-asst.exe --host <IP> --dump-plan --log plan.txt
     Read the instrument and print the detected calibration plan; nothing is written.
 
-librecal-gui.exe --host <IP> --run-plan --log run.txt
+librecal-asst.exe --host <IP> --run-plan --log run.txt
     Read and run the plan directly (no interaction, auto-confirm).
 
-librecal-gui.exe --selftest <IP> 9,17
+librecal-asst.exe --selftest <IP> 9,17
     Connect to the instrument and LibreCAL and query the key SCPI (model, port count, points, ...).
 
-librecal-gui.exe --selftest <IP> 9,17 --diag
+librecal-asst.exe --selftest <IP> 9,17 --diag
     Print diagnostic query replies (including the channel list).
 
-librecal-gui.exe --selftest <IP> 9,17 --calibrate --ports 1,2 --points 201 --ifbw 300
+librecal-asst.exe --selftest <IP> 9,17 --calibrate --ports 1,2 --points 201 --ifbw 300
     Run one calibration directly (self-test).
 ```
 
@@ -424,4 +424,4 @@ Another 4-port verification at 201 points / 300 Hz: 48 coefficient arrays, worst
 
 ---
 
-LibreCAL-ENA · docs/user-manual-zh-en.md · Word version: docs/Librecal-ENA-User-Manual-zh-en.docx
+LibreCAL-Asst · docs/LibreCAL-Asst-User-Manual-zh-en.md · Word version: docs/LibreCAL-Asst-User-Manual-zh-en.docx

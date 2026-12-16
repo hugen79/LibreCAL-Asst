@@ -70,16 +70,16 @@ parametric model, so the residual is the calibration error itself.
 
 ```bash
 # identify both instruments
-python -m librecal_ena.e5071c.cli info
+python -m librecal_asst.e5071c.cli info
 
 # full 4-port calibration at 201 points / 300 Hz, caching the FACTORY coefficients
-python -m librecal_ena.e5071c.cli calibrate --ports 1,2,3,4 --points 201 --ifbw 300 \
+python -m librecal_asst.e5071c.cli calibrate --ports 1,2,3,4 --points 201 --ifbw 300 \
     --cache data/factory-cache.json --out data/cal.json
 
 # any other subset, using the cached coefficients
-python -m librecal_ena.e5071c.cli calibrate --ports 2,4 --points 201 --ifbw 300 \
+python -m librecal_asst.e5071c.cli calibrate --ports 2,4 --points 201 --ifbw 300 \
     --coefficients data/factory-cache.json --out data/cal-p24.json
 
 # re-apply a saved calibration and verify it
-python -m librecal_ena.e5071c.cli verify --result data/cal.json
+python -m librecal_asst.e5071c.cli verify --result data/cal.json
 ```

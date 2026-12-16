@@ -9,7 +9,7 @@
 GUI 的自动探测顺序是 SICL-LAN → VXI-11 → socket，在这台机器上最终走 VXI-11。
 
 ```
-python -m librecal_ena.sna.cli info --resource socket://192.168.8.133
+python -m librecal_asst.sna.cli info --resource socket://192.168.8.133
 ```
 
 ## 与 E5071C 的差异

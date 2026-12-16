@@ -1,4 +1,4 @@
-# LibreCAL 电子校准 GUI（Qt 5.5.1 / Windows XP）
+# LibreCAL-Asst GUI（Qt 5.5.1 / Windows XP）
 
 仿 LibreVNA 电子校准界面的独立程序：连接 E5071C 和 LibreCAL，逐点求解 12 项误差模型，
 把系数写入仪器并验证。原生 exe，可在 Windows XP 到 Windows 11 上运行。
@@ -10,9 +10,9 @@
 
 中英文对照使用说明书：
 
-- `docs/user-manual-zh-en.md` — Markdown 源文件
-- `docs/Librecal-ENA-User-Manual-zh-en.docx` — Word 版
-- `docs/Librecal-ENA-User-Manual-zh-en.pdf` — PDF 版
+- `docs/LibreCAL-Asst-User-Manual-zh-en.md` — Markdown 源文件
+- `docs/LibreCAL-Asst-User-Manual-zh-en.docx` — Word 版
+- `docs/LibreCAL-Asst-User-Manual-zh-en.pdf` — PDF 版
 
 发布目录 `deploy\` 中也附有 Word 与 PDF 版本。
 
@@ -21,7 +21,7 @@
 | 形态 | 文件 | 说明 |
 |---|---|---|
 | 文件夹部署 | `deploy\` 整个目录 | 解压即用，启动最快 |
-| 单文件 | `librecal-ena-standalone.exe`（约 28 MB） | 双击即用，首次运行解压到 `%TEMP%\LibrecalENA-<id>` |
+| 单文件 | `librecal-asst-standalone.exe`（约 28 MB） | 双击即用，首次运行解压到 `%TEMP%\LibreCALAsst-<id>` |
 
 单文件用「自解压启动器」实现：Qt 是共享构建，无法静态链接，所以 `launcher.exe` 把整个
 `deploy` 目录附加在自己尾部（见 `launcher.cpp` 里的布局说明），运行时还原到临时目录再启动。
@@ -37,15 +37,15 @@ Qt 5.5.1 是最后一个提供 Windows XP 官方支持与预编译包的版本�
 
 ```
 set PATH=C:\Qt\Qt5.5.1\5.5\mingw492_32\bin;C:\Qt\Qt5.5.1\Tools\mingw492_32\bin;%PATH%
-qmake librecal-gui.pro
+qmake librecal-asst.pro
 mingw32-make -j4
-windeployqt --no-translations release\librecal-gui.exe
+windeployqt --no-translations release\librecal-asst.exe
 ```
 
 产物在 `release\`（开发）与 `deploy\`（发布）。发布目录约 27 MB：
 
 ```
-librecal-gui.exe          主程序
+librecal-asst.exe          主程序
 Qt5Core.dll Qt5Gui.dll    Qt 运行时
 Qt5Widgets.dll Qt5Network.dll Qt5SerialPort.dll Qt5Svg.dll
 libgcc_s_dw2-1.dll libstdc++-6.dll libwinpthread-1.dll
@@ -140,9 +140,9 @@ E5071C（固件 B.12.04，4 端口）+ LibreCAL 0.3.0，201 点 / IFBW 300 Hz：
 便于无人值守测试：
 
 ```
-librecal-gui.exe --selftest <ip> 9,17                    # 连接与查询自检
-librecal-gui.exe --selftest <ip> 9,17 --diag             # 打印各查询返回长度
-librecal-gui.exe --selftest <ip> 9,17 --calibrate ^
+librecal-asst.exe --selftest <ip> 9,17                    # 连接与查询自检
+librecal-asst.exe --selftest <ip> 9,17 --diag             # 打印各查询返回长度
+librecal-asst.exe --selftest <ip> 9,17 --calibrate ^
     --ports 1,2,3,4 --points 201 --ifbw 300              # 跑完整校准
 ```
 

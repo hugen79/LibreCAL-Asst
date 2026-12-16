@@ -1,4 +1,4 @@
-# Librecal-ENA
+# LibreCAL-Asst
 
 Per-point VNA calibration driven by a LibreCAL electronic calibration module. The VNA's error terms are solved
 at **every sweep point** against the LibreCAL's own measured standards, then written into the instrument's
@@ -14,12 +14,12 @@ Only what was exercised on real hardware. The bench setup and every measured num
 Support for other VNAs (E5062A, E8358A) was studied but not implemented — see
 [docs/instruments.md](docs/instruments.md).
 
-The **Siglent SNA5000X series** is supported: `librecal_ena/sna/` drives a SNA5026X-E over its SCPI
+The **Siglent SNA5000X series** is supported: `librecal_asst/sna/` drives a SNA5026X-E over its SCPI
 socket, and the Qt GUI adapts to it automatically by reading `*IDN?`. Measured 2-port accuracy is
 0.0024 worst through error. See [docs/sna.md](docs/sna.md) for the command differences from the
 E5071C.
 
-The CETC41 AV3629A is driven by [librecal_ena/av3629a](librecal_ena/av3629a) and can be measured, but it
+The CETC41 AV3629A is driven by [librecal_asst/av3629a](librecal_asst/av3629a) and can be measured, but it
 cannot take a LibreCAL calibration inside the instrument: its correction engine ignores the reverse
 transmission tracking term, so S12 cannot be corrected at all. Why not, with the measurements behind it, is in
 [docs/av3629a-why-no-librecal.md](docs/av3629a-why-no-librecal.md); the instrument notes are in
@@ -27,16 +27,16 @@ transmission tracking term, so S12 cannot be corrected at all. Why not, with the
 
 | Module | Purpose |
 |---|---|
-| `librecal_ena/solvers.py` | per-point error models: one-port 3-term, and `EL/ET/EX` per pair; `solve_ports()` handles any 2-, 3- or 4-port subset |
-| `librecal_ena/mathx.py` | 3x3 complex solve, coefficient interpolation |
-| `librecal_ena/calibration.py` | the measured-solve-write-confirm-verify cycle |
-| `librecal_ena/librecal.py` | LibreCAL serial protocol |
-| `librecal_ena/scpi.py` | SCPI transports: VXI-11 (pyvisa), SICL-LAN gateway, and the raw socket on port 5025 |
-| `librecal_ena/e5071c/instrument.py` | E5071C control: sweep, trace/data reads, coefficient write and readback |
-| `librecal_ena/e5071c/cli.py` | `info` / `calibrate` / `verify` commands |
-| `librecal_ena/sna/instrument.py` | Siglent SNA5000X control; reads honour the S-parameter argument |
-| `librecal_ena/sna/cli.py` | `info` / `calibrate` / `verify` for the SNA |
-| `librecal_ena/av3629a/` | CETC41 AV3629A control over its SCPI socket (port 1024) |
+| `librecal_asst/solvers.py` | per-point error models: one-port 3-term, and `EL/ET/EX` per pair; `solve_ports()` handles any 2-, 3- or 4-port subset |
+| `librecal_asst/mathx.py` | 3x3 complex solve, coefficient interpolation |
+| `librecal_asst/calibration.py` | the measured-solve-write-confirm-verify cycle |
+| `librecal_asst/librecal.py` | LibreCAL serial protocol |
+| `librecal_asst/scpi.py` | SCPI transports: VXI-11 (pyvisa), SICL-LAN gateway, and the raw socket on port 5025 |
+| `librecal_asst/e5071c/instrument.py` | E5071C control: sweep, trace/data reads, coefficient write and readback |
+| `librecal_asst/e5071c/cli.py` | `info` / `calibrate` / `verify` commands |
+| `librecal_asst/sna/instrument.py` | Siglent SNA5000X control; reads honour the S-parameter argument |
+| `librecal_asst/sna/cli.py` | `info` / `calibrate` / `verify` for the SNA |
+| `librecal_asst/av3629a/` | CETC41 AV3629A control over its SCPI socket (port 1024) |
 
 ## Verified accuracy
 
@@ -62,22 +62,22 @@ pip install pyvisa pyvisa-py pyserial
 
 ```bash
 # identify both instruments
-python -m librecal_ena.e5071c.cli info
+python -m librecal_asst.e5071c.cli info
 
 # full 4-port calibration, caching the LibreCAL FACTORY coefficients for later runs
-python -m librecal_ena.e5071c.cli calibrate --ports 1,2,3,4 --points 201 --ifbw 300 \
+python -m librecal_asst.e5071c.cli calibrate --ports 1,2,3,4 --points 201 --ifbw 300 \
     --cache data/factory-cache.json --out data/cal.json
 
 # any subset, reusing the cache
-python -m librecal_ena.e5071c.cli calibrate --ports 2,4 --points 201 --ifbw 300 \
+python -m librecal_asst.e5071c.cli calibrate --ports 2,4 --points 201 --ifbw 300 \
     --coefficients data/factory-cache.json --out data/cal-p24.json
 
 # re-apply a saved calibration and check it
-python -m librecal_ena.e5071c.cli verify --result data/cal.json
+python -m librecal_asst.e5071c.cli verify --result data/cal.json
 
 # Siglent SNA5000X series: same workflows, its own module
-python -m librecal_ena.sna.cli info --resource socket://<sna-ip>
-python -m librecal_ena.sna.cli calibrate --resource socket://<sna-ip> --ports 1,2 \
+python -m librecal_asst.sna.cli info --resource socket://<sna-ip>
+python -m librecal_asst.sna.cli calibrate --resource socket://<sna-ip> --ports 1,2 \
     --points 201 --ifbw 10000 --coefficients data/factory-cache.json --out data/sna-cal.json
 ```
 
@@ -87,15 +87,15 @@ Defaults: `--librecal COM5`. The VNA address is installation-specific — pass o
 - `--resource sicl://<vna-ip>:9,17` — SICL-LAN gateway (device name `<server>,<gpib>`)
 - `--resource socket://<vna-ip>:5025` — raw socket, needs `Telnet Server [ON]`
 
-or set `LIBRECAL_ENA_RESOURCE`. All three were verified to give the same calibration accuracy; see
+or set `LIBRECAL_ASST_RESOURCE`. All three were verified to give the same calibration accuracy; see
 [docs/sicl-lan-e5071c.md](docs/sicl-lan-e5071c.md) for how the SICL-LAN device name was determined.
 
 From Python:
 
 ```python
-from librecal_ena.calibration import calibrate
-from librecal_ena.e5071c import E5071C
-from librecal_ena.librecal import LibreCAL
+from librecal_asst.calibration import calibrate
+from librecal_asst.e5071c import E5071C
+from librecal_asst.librecal import LibreCAL
 
 vna = E5071C('TCPIP0::<vna-ip>::inst0::INSTR')     # or 'sicl://<ip>:9,17' / 'socket://<ip>:5025'
 cal = LibreCAL.open('COM5')

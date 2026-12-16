@@ -1,5 +1,5 @@
 """
-Librecal-ENA: per-point VNA calibration driven by a LibreCAL electronic calibration module.
+LibreCAL-Asst: per-point VNA calibration driven by a LibreCAL electronic calibration module.
 
 Only what was validated on real hardware is included here:
   - the E5071C control path over VXI-11 (Agilent E5071C, firmware B.12.04),

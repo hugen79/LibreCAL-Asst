@@ -139,7 +139,7 @@ QString MainWindow::planText() const
 void MainWindow::applyUiLanguage()
 {
     if (!g_english) return;           // the .ui file is already Chinese
-    setWindowTitle("LibreCAL Electronic Calibration");
+    setWindowTitle("LibreCAL-Asst");
     ui->gbVna->setTitle("Instrument (VNA)");
     ui->lHost->setText("IP address");
     ui->lSicl->setText("SICL-LAN");
@@ -334,7 +334,7 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
 
     QString model = result.model;
     if (model.isEmpty()) model = T("未知", "unknown");
-    setWindowTitle(T("LibreCAL 电子校准 · %1", "LibreCAL Electronic Calibration · %1").arg(model));
+    setWindowTitle(QString("LibreCAL-Asst · %1").arg(model));
     // The sweep is per channel, so it is shown next to each channel instead of here.
     ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 · %5")
                             .arg(model)

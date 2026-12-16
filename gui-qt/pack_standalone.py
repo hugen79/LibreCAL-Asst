@@ -8,10 +8,10 @@ import os
 import struct
 import sys
 
-ROOT = r'Librecal-ENA\gui-qt'
+ROOT = r'LibreCAL-Asst\gui-qt'
 LAUNCHER = os.path.join(ROOT, 'launcher.exe')
 DEPLOY = os.path.join(ROOT, 'deploy')
-OUT = os.path.join(ROOT, 'librecal-ena-standalone.exe')
+OUT = os.path.join(ROOT, 'librecal-asst-standalone.exe')
 
 if not os.path.exists(LAUNCHER):
     sys.exit('launcher.exe not built')

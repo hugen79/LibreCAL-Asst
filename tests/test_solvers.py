@@ -5,8 +5,8 @@ These run without hardware and lock in the maths that the bench calibration depe
 import cmath
 import unittest
 
-from librecal_ena.mathx import det3, interp_complex, interp_params, solve3
-from librecal_ena import solvers
+from librecal_asst.mathx import det3, interp_complex, interp_params, solve3
+from librecal_asst import solvers
 
 
 class MathTests(unittest.TestCase):

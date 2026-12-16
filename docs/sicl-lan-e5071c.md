@@ -99,7 +99,7 @@ CALC:DATA:XAXIS?   -> +1.00000000000E+005,+4.25995000000E+007,...
 
 ## 实现
 
-`SiclLanTransport`（[scpi.py](../librecal_ena/scpi.py)）直接使用 pyvisa-py 的 VXI-11 协议层，不经过 VISA
+`SiclLanTransport`（[scpi.py](../librecal_asst/scpi.py)）直接使用 pyvisa-py 的 VXI-11 协议层，不经过 VISA
 资源字符串。驱动按地址前缀选择传输层：
 
 ```python

@@ -1,11 +1,11 @@
-// Self-extracting launcher for the LibreCAL GUI.
+// Self-extracting launcher for the LibreCAL-Asst GUI.
 //
 // Qt 5.5.1 here is a shared build, so a plain executable cannot run without its DLLs next to it.
 // To hand the user a single file, the launcher carries the whole deployment in its own tail:
 //
 //   [ launcher PE ][ payload ][ u64 offset ][ u64 size ][ "LRCLPK1" ]
 //
-// On start it extracts the payload into %TEMP%\LibrecalENA\<build-id> (once per build), then runs
+// On start it extracts the payload into %TEMP%\LibreCALAsst\<build-id> (once per build), then runs
 // the real executable from there with the same command line. Being a GUI-subsystem program, no
 // console window appears.
 #include <windows.h>
@@ -16,7 +16,7 @@
 namespace {
 
 const char kMagic[8] = { 'L', 'R', 'C', 'L', 'P', 'K', '1', '\0' };
-const char *kInnerExe = "librecal-gui.exe";
+const char *kInnerExe = "librecal-asst.exe";
 
 std::string narrow(const std::wstring &w)
 {
@@ -96,7 +96,7 @@ DWORD extract(const unsigned char *payload, size_t size, const std::wstring &roo
 
 int fail(const std::string &msg)
 {
-    MessageBoxA(0, msg.c_str(), "LibreCAL", MB_ICONERROR | MB_OK);
+    MessageBoxA(0, msg.c_str(), "LibreCAL-Asst", MB_ICONERROR | MB_OK);
     return 1;
 }
 
@@ -150,7 +150,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 
     char id[32];
     sprintf(id, "%08x", (unsigned int)(len ^ (off << 7)));
-    std::wstring root = std::wstring(temp) + L"LibrecalENA-" + widen(id);
+    std::wstring root = std::wstring(temp) + L"LibreCALAsst-" + widen(id);
 
     std::wstring inner = root + L"\\" + widen(kInnerExe);
     std::wstring marker = root + L"\\.extracted";

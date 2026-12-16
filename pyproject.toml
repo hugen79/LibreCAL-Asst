@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "librecal-ena"
+name = "librecal-asst"
 version = "1.0.0"
 description = "Per-point VNA calibration driven by a LibreCAL module (E5071C and Siglent SNA control included)"
 readme = "README.md"
@@ -12,4 +12,4 @@ license = {text = "MIT"}
 dependencies = ["pyvisa>=1.13", "pyvisa-py>=0.7", "pyserial>=3.5"]
 
 [tool.setuptools.packages.find]
-include = ["librecal_ena*"]
+include = ["librecal_asst*"]

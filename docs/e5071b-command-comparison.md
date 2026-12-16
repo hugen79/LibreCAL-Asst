@@ -1,6 +1,6 @@
 # E5070B/E5071B 命令兼容性比对
 
-把 [librecal_ena/e5071c/instrument.py](../librecal_ena/e5071c/instrument.py) 实际用到的每一条 SCPI 命令，与
+把 [librecal_asst/e5071c/instrument.py](../librecal_asst/e5071c/instrument.py) 实际用到的每一条 SCPI 命令，与
 Agilent E5070B/E5071B Programmer's Guide（第九版，固件 A.08.10，部件号 E5070-90412）逐条比对的结果。
 
 手册来源：<https://www.keysight.com.cn/cn/zh/assets/9018-05243/programming-guides/9018-05243.pdf>
@@ -149,7 +149,7 @@ Agilent E5070B/E5071B Programmer's Guide（第九版，固件 A.08.10，部件�
 | `setup_traces()` | 已按端口数自动裁剪，无需再改（`SERV:PORT:COUN?` 不可用时回退到 `*OPT?`） |
 
 建议实现方式：在驱动里加一个 `family` 属性区分命令拼写，或直接为 E5071B 写一个
-`librecal_ena/e5071b/instrument.py`，复用同一套接口（`calibration.py` 只依赖
+`librecal_asst/e5071b/instrument.py`，复用同一套接口（`calibration.py` 只依赖
 `identify/set_sweep/sweep_time/axis/setup_traces/prepare_for_raw/read_param/apply_terms/hand_back`
 这九个方法）。
 

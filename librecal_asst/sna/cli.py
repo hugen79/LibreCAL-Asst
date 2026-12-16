@@ -1,15 +1,13 @@
 """
-Command line for the verified workflows.
+Command line for the verified workflows on a Siglent SNA5000X series analyzer.
 
-    python -m librecal_ena.e5071c.cli calibrate --resource TCPIP0::<vna-ip>::inst0::INSTR \
-        --librecal COM5 --ports 1,2,3,4 --points 201 --ifbw 300 --out cal.json
+    python -m librecal_asst.sna.cli info --resource socket://192.168.8.133
 
-    python -m librecal_ena.e5071c.cli verify --result cal.json        # re-check a saved calibration
-    python -m librecal_ena.e5071c.cli info                            # identify both instruments
+    python -m librecal_asst.sna.cli calibrate --resource socket://192.168.8.133 \
+        --librecal COM5 --ports 1,2 --points 201 --ifbw 10000 --out sna-cal.json
 
-`calibrate` runs the full cycle described in librecal_ena/calibration.py and reports the through error.
-The VNA address comes from --resource, else $LIBRECAL_ENA_RESOURCE; there is no built-in default because the
-address belongs to the installation.
+The SNA has no ``:SENS:CORR:TYPE?`` query, so ``info`` reports the coefficient arrays instead of the
+calibration type.
 """
 from __future__ import annotations
 
@@ -18,23 +16,24 @@ import json
 import os
 import sys
 
-from ..calibration import calibrate, load_truth, verify, SETTLE_S
+from ..calibration import calibrate, load_truth, verify
 from ..coeffcache import cache_coefficients as _cache_coefficients
 from ..coeffcache import coefficient_source as _coefficient_source
 from ..librecal import LibreCAL
 from ..solvers import PortTerms
-from .instrument import E5071C
+from .instrument import SNA
 
-DEFAULT_RESOURCE = os.environ.get('LIBRECAL_ENA_RESOURCE', '')
+DEFAULT_RESOURCE = os.environ.get('LIBRECAL_SNA_RESOURCE', '')
 
 
 def cmd_info(args) -> int:
-    vna = E5071C(args.resource)
+    vna = SNA(args.resource)
     try:
         print('VNA :', vna.identify())
-        print(f'      {vna.points()} points, IFBW {vna.ifbw()} Hz, sweep {vna.sweep_time():.3f} s')
-        print(f'      correction {"on" if vna.correction_on() else "off"}, '
-              f'type {vna.correction_type()}')
+        print(f'      {vna.port_count()} ports, {vna.points()} points, '
+              f'IFBW {vna.ifbw()} Hz, sweep {vna.sweep_time():.3f} s')
+        print(f'      {vna.start_hz() / 1e6:.3f} MHz - {vna.stop_hz() / 1e9:.3f} GHz')
+        print(f'      correction {"on" if vna.correction_on() else "off"}')
     finally:
         vna.close()
     cal = LibreCAL.open(args.librecal)
@@ -50,11 +49,16 @@ def cmd_info(args) -> int:
     return 0
 
 
-def cmd_calibrate(args) -> int:
-    ports = tuple(int(p) for p in args.ports.split(','))
+def _names(ports):
     pairs = [(a, b) for a in ports for b in ports if a < b]
     names = [f'P{p}_{s}' for p in ports for s in ('OPEN', 'SHORT', 'LOAD')]
     names += [f'P{a}{b}_THROUGH' for a, b in pairs]
+    return names, pairs
+
+
+def cmd_calibrate(args) -> int:
+    ports = tuple(int(p) for p in args.ports.split(','))
+    names, pairs = _names(ports)
 
     if args.coefficients:
         source = _coefficient_source(args.coefficients)
@@ -69,9 +73,17 @@ def cmd_calibrate(args) -> int:
             cal.close()
         source = _coefficient_source(args.cache)
 
-    vna = E5071C(args.resource)
+    vna = SNA(args.resource)
     cal = LibreCAL.open(args.librecal)
     try:
+        # Only the active channel can be calibrated; say which one, so the operator can check it.
+        print(vna.channel_report())
+        chans = vna.channels()
+        if len(chans) > 1 and not args.yes:
+            print('This instrument has %d channels; only the active channel %d will be calibrated.'
+                  % (len(chans), vna.channel()))
+            print('Re-run with --yes once you have confirmed the instrument shows that channel.')
+            return 1
         res = calibrate(vna, cal, source, ports=ports, points=args.points, ifbw=args.ifbw)
     finally:
         vna.close()
@@ -81,7 +93,8 @@ def cmd_calibrate(args) -> int:
         print('FAILED:', res.message)
         return 1
     with open(args.out, 'w') as fh:
-        json.dump({'ports': list(ports), 'points': args.points, 'ifbw': args.ifbw,
+        json.dump({'instrument': 'SNA5000X', 'ports': list(ports),
+                   'points': args.points, 'ifbw': args.ifbw,
                    'readback_mismatches': res.readback_mismatches,
                    'selfcheck': {k: v for k, v in res.selfcheck.items()},
                    'verify': {k: [[m, x] for m, x in v] for k, v in res.verify.items()},
@@ -95,20 +108,15 @@ def cmd_verify(args) -> int:
     with open(args.result) as fh:
         saved = json.load(fh)
     ports = tuple(saved['ports'])
-    pairs = [(a, b) for a in ports for b in ports if a < b]
-    names = [f'P{p}_{s}' for p in ports for s in ('OPEN', 'SHORT', 'LOAD')]
-    names += [f'P{a}{b}_THROUGH' for a, b in pairs]
+    names, pairs = _names(ports)
 
-    cal = LibreCAL.open(args.librecal)
     try:
         names_cached = _coefficient_source(args.coefficients)
     except (OSError, KeyError):
         print(f'{args.coefficients} is missing; it must hold the FACTORY data for these ports')
         return 1
-    cal.release()
-    cal.close()
 
-    vna = E5071C(args.resource)
+    vna = SNA(args.resource)
     cal = LibreCAL.open(args.librecal)
     try:
         points = saved['points']
@@ -142,23 +150,30 @@ def cmd_verify(args) -> int:
 
 def main(argv=None) -> int:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--resource', default=DEFAULT_RESOURCE)
+    common.add_argument('--resource', default=DEFAULT_RESOURCE,
+                        help='socket://<host>[:5025] or a VISA address')
     common.add_argument('--librecal', default='COM5')
 
-    ap = argparse.ArgumentParser(prog='librecal-ena', description=__doc__,
+    ap = argparse.ArgumentParser(prog='librecal-sna', description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
 
     sub.add_parser('info', parents=[common],
-                   help='identify the VNA and the LibreCAL').set_defaults(func=cmd_info)
+                   help='identify the SNA and the LibreCAL').set_defaults(func=cmd_info)
 
     c = sub.add_parser('calibrate', parents=[common], help='run the full calibration cycle')
-    c.add_argument('--ports', default='1,2,3,4', help='e.g. 1,2 / 1,2,3 / 1,2,3,4')
+    c.add_argument('--ports', default='1,2', help='e.g. 1 / 1,2')
     c.add_argument('--points', type=int, default=201)
-    c.add_argument('--ifbw', type=int, default=None, help='IF bandwidth in Hz (omit to keep the current)')
-    c.add_argument('--cache', default='factory-cache.json', help='where to store the FACTORY coefficients')
-    c.add_argument('--coefficients', default=None, help='use this cached file instead of reading the LibreCAL')
-    c.add_argument('--out', default='calibration.json')
+    c.add_argument('--ifbw', type=int, default=None,
+                   help='IF bandwidth in Hz (omit to keep the current)')
+    c.add_argument('--cache', default='factory-cache.json',
+                   help='where to store the FACTORY coefficients')
+    c.add_argument('--coefficients', default=None,
+                   help='use this cached file instead of reading the LibreCAL')
+    c.add_argument('--out', default='sna-calibration.json')
+    c.add_argument('--yes', action='store_true',
+                   help='proceed without asking when the analyzer has several channels '
+                        '(only the active one is calibrated)')
     c.set_defaults(func=cmd_calibrate)
 
     v = sub.add_parser('verify', parents=[common],
@@ -169,8 +184,8 @@ def main(argv=None) -> int:
 
     args = ap.parse_args(argv)
     if not args.resource:
-        ap.error('no VNA address: pass --resource TCPIP0::<ip>::inst0::INSTR '
-                 'or set LIBRECAL_ENA_RESOURCE')
+        ap.error('no VNA address: pass --resource socket://<ip> '
+                 'or set LIBRECAL_SNA_RESOURCE')
     return args.func(args)
 
 
