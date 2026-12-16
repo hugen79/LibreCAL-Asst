@@ -34,42 +34,9 @@ static QString T(const char *zh, const char *en)
     return QString::fromUtf8(g_english ? en : zh);
 }
 
-// A SNA answers :SENS<n>:SWE:POIN? only for channels that exist, which is the reliable way to find
-// them (PAR:CAT lists only channels that have traces). The probe deliberately uses its own short
-// socket connection: a query to a missing channel gets no reply, and letting that time out on the
-// VXI-11 session used by the calibration leaves later queries empty.
-static QList<int> probeSnaChannels(const QString &host, quint16 port)
-{
-    QList<int> found;
-    QTcpSocket sock;
-    sock.connectToHost(host, port);
-    if (!sock.waitForConnected(1500))
-        return found;
-    for (int ch = 1; ch <= 8; ch++) {
-        const QByteArray req = QString(":SENS%1:SWE:POIN?\n").arg(ch).toLatin1();
-        if (sock.write(req) != req.size() || !sock.waitForBytesWritten(1000))
-            break;
-        QByteArray line;
-        while (!line.contains('\n')) {
-            if (!sock.waitForReadyRead(800))
-                break;
-            line += sock.readAll();
-        }
-        if (!line.contains('\n')) {
-            if (found.isEmpty()) continue;   // channel 1 missing: keep looking, otherwise stop
-            break;                           // channels are contiguous
-        }
-        if (line.trimmed().toInt() > 0)
-            found << ch;
-        else if (!found.isEmpty())
-            break;
-    }
-    sock.abort();
-    return found;
-}
-
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
+      readerThread(0), reader(0),
       tempTimer(0), vnaReady(false), calReady(false), tempStable(false),
       instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0),
       planIndex(0), chainRunning(false), autoConfirm(false)
@@ -77,6 +44,7 @@ MainWindow::MainWindow(QWidget *parent)
     initLanguage();                  // system locale -> Chinese or English UI
     ui->setupUi(this);
     applyUiLanguage();               // replace the Chinese strings baked into the .ui file
+    qRegisterMetaType<InstrumentReadResult>("InstrumentReadResult");
 
     // Remember the instrument address between runs; the .ui default (127.0.0.1) is only the
     // first-run fallback.
@@ -266,176 +234,81 @@ QString MainWindow::planSummary() const
 
 void MainWindow::readInstrumentSettings()
 {
-    ui->lblVnaInfo->setText(T("正在读取…", "Reading..."));
-    QApplication::processEvents();
+    if (readerThread) {              // one read at a time; the button is disabled while it runs
+        onLog(T("正在读取仪器设置…", "Reading the instrument settings..."));
+        return;
+    }
+    InstrumentReadConfig cfg;
+    cfg.host = ui->edHost->text().trimmed();
+    cfg.siclDevice = ui->edSicl->text().trimmed();
+    cfg.vxiDevice = ui->edVxi->text().trimmed();
+    cfg.port = (quint16)ui->spPort->value();
 
-    Scpi scpi;
-    // A short timeout keeps the window responsive when the address is wrong: three transports are
-    // tried, so the worst case is a few seconds rather than half a minute.
-    if (!scpi.connectAuto(ui->edHost->text().trimmed(), ui->edSicl->text().trimmed(),
-                          ui->edVxi->text().trimmed(), (quint16)ui->spPort->value(), 3000)) {
+    ui->lblVnaInfo->setText(T("正在读取…", "Reading..."));
+    ui->btnReadVna->setEnabled(false);
+
+    // Reading tries three transports with a timeout each, so a wrong address used to hold the GUI
+    // thread for seconds. Run it in the background and apply the result when it arrives.
+    readerThread = new QThread(this);
+    reader = new InstrumentReader(cfg);
+    reader->moveToThread(readerThread);
+    connect(readerThread, SIGNAL(finished()), reader, SLOT(deleteLater()));
+    connect(readerThread, SIGNAL(finished()), readerThread, SLOT(deleteLater()));
+    connect(reader, SIGNAL(done(InstrumentReadResult)), this,
+            SLOT(onInstrumentRead(InstrumentReadResult)));
+    connect(readerThread, SIGNAL(started()), reader, SLOT(run()));
+    readerThread->start();
+}
+
+void MainWindow::readInstrumentSettingsSync()
+{
+    InstrumentReadConfig cfg;
+    cfg.host = ui->edHost->text().trimmed();
+    cfg.siclDevice = ui->edSicl->text().trimmed();
+    cfg.vxiDevice = ui->edVxi->text().trimmed();
+    cfg.port = (quint16)ui->spPort->value();
+    applyReadResult(InstrumentReader::read(cfg));
+}
+
+void MainWindow::onInstrumentRead(const InstrumentReadResult &result)
+{
+    if (readerThread) {
+        QThread *t = readerThread;
+        readerThread = 0;
+        reader = 0;
+        t->quit();
+        t->wait();
+    }
+    ui->btnReadVna->setEnabled(true);
+    applyReadResult(result);
+}
+
+void MainWindow::applyReadResult(const InstrumentReadResult &result)
+{
+    if (!result.ok) {
         ui->lblVnaInfo->setText(T("连接失败", "Connection failed"));
+        if (!result.error.isEmpty())
+            onLog("ERROR: " + result.error);
         vnaReady = false;
         plan.clear();
+        showPlan();
         rebuildSteps();
         updateRunEnabled();
         return;
     }
-    const QString idn = scpi.query("*IDN?");
-    const bool isSna = idn.contains("Siglent", Qt::CaseInsensitive);
-    // Remember an address that actually answered, so the next launch reconnects to it.
+
+    plan = result.plan;
+    instrumentPorts = result.portCount > 0 ? result.portCount : 4;
+    vnaReady = true;
     {
+        // Remember an address that actually answered, so the next launch reconnects to it.
         QSettings s;
-        s.setValue("vna/host", ui->edHost->text().trimmed());
+        s.setValue("vna/host", result.host);
     }
 
-    // ---- which channels exist and which ports each one measures ----
-    QMap<int, QVector<int> > chanPorts;
-    int activeChan = 1;
-    if (isSna) {
-        // PAR:CAT only lists channels that have traces, so a second channel without traces would be
-        // missed (measured: with CH1 active and no CH2 traces, only CH1 appears). Probe the sense
-        // tree on a separate connection instead: an existing channel answers, a missing one stays
-        // silent.
-        QSet<int> chans;
-        foreach (int ch, probeSnaChannels(ui->edHost->text().trimmed(), (quint16)ui->spPort->value()))
-            chans.insert(ch);
-        activeChan = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
-        if (activeChan < 1) activeChan = 1;
-        chans.insert(activeChan);
-        if (chans.isEmpty()) chans.insert(1);
-
-        // Ports per channel come from that channel's traces ("CH1TR1,S11"); a channel without traces
-        // still measures S11.
-        QMap<int, QVector<int> > portsOf;
-        QString cat = scpi.query(":CALC:PAR:CAT?");
-        cat.remove('"');
-        const QStringList flat = cat.split(',', QString::SkipEmptyParts);
-        for (int k = 0; k + 1 < flat.size(); k += 2) {
-            const QString tr = flat.at(k).trimmed().toUpper();
-            const QString sp = flat.at(k + 1).trimmed().toUpper();
-            if (!tr.startsWith("CH")) continue;
-            QString digits;
-            int i = 2;
-            while (i < tr.size() && tr.at(i).isDigit()) { digits += tr.at(i); i++; }
-            if (digits.isEmpty()) continue;
-            const int ch = digits.toInt();
-            portsOf[ch];
-            if (sp.size() == 3 && sp.at(0) == 'S') {
-                const int a = sp.at(1).digitValue();
-                const int b = sp.at(2).digitValue();
-                if (a > 0 && !portsOf[ch].contains(a)) portsOf[ch] << a;
-                if (b > 0 && !portsOf[ch].contains(b)) portsOf[ch] << b;
-            }
-        }
-        foreach (int ch, chans) {
-            QVector<int> p = portsOf.value(ch);
-            if (p.isEmpty()) p << 1;
-            std::sort(p.begin(), p.end());
-            chanPorts[ch] = p;
-        }
-    } else {
-        // E5071C family: each channel has its own traces, sweep and calibration. The channels on
-        // screen are named by the window layout (:DISP:SPL? -> e.g. "D12_33" means channels 1,2,3);
-        // :SERV:CHAN:COUN? is only the capability limit (9 here). Unused channels still answer with
-        // a default S11 trace, so the layout is the reliable signal, and per-channel queries must
-        // carry the channel number: an un-indexed :CALC: addresses channel 1, not the active one.
-        QSet<int> chans;
-        const QString spl = scpi.query(":DISP:SPL?").trimmed().toUpper();
-        for (int i = 0; i < spl.size(); i++)
-            if (spl.at(i).isDigit() && spl.at(i).digitValue() > 0)
-                chans.insert(spl.at(i).digitValue());
-        const int activeCh = scpi.query(":SERV:CHAN:ACTIVE?").toInt();
-        if (activeCh > 0) chans.insert(activeCh);      // never leave the visible one out
-        if (chans.isEmpty()) chans.insert(1);
-
-        foreach (int ch, chans) {
-            QVector<int> p;
-            const int ntraces = qMax(1, scpi.query(QString(":CALC%1:PAR:COUN?").arg(ch)).toInt());
-            for (int i = 1; i <= ntraces && i <= 16; i++) {
-                const QString def = scpi.query(QString(":CALC%1:PAR%2:DEF?").arg(ch).arg(i))
-                                    .trimmed().toUpper();
-                if (def.size() == 3 && def.at(0) == 'S') {
-                    const int a = def.at(1).digitValue();
-                    const int b = def.at(2).digitValue();
-                    if (a > 0 && !p.contains(a)) p << a;
-                    if (b > 0 && !p.contains(b)) p << b;
-                }
-            }
-            // A port the instrument already declares calibrated is in use too.
-            const QStringList parts = scpi.query(QString(":SENS%1:CORR:TYPE1?").arg(ch))
-                                      .split(',', QString::SkipEmptyParts);
-            for (int i = 1; i < parts.size(); i++) {
-                const int q = parts.at(i).toInt();
-                if (q > 0 && !p.contains(q)) p << q;
-            }
-            if (p.isEmpty()) p << 1;
-            std::sort(p.begin(), p.end());
-            chanPorts[ch] = p;
-        }
-    }
-
-    const int nports = scpi.query("SERV:PORT:COUN?").toInt();
-    instrumentPorts = nports > 0 ? nports : 4;
-
-    // ---- build the plan; each channel keeps its own sweep ----
-    plan.clear();
     QStringList desc;
-    int base = 0;
-    for (QMap<int, QVector<int> >::iterator it = chanPorts.begin(); it != chanPorts.end(); ++it) {
-        ChannelJob job;
-        job.channel = it.key();
-        foreach (int p, it.value())
-            if (p >= 1 && p <= instrumentPorts) job.ports << p;
-        if (job.ports.isEmpty()) job.ports << 1;
-        // Each channel has its own sweep, so the points and bandwidth belong to the channel rather
-        // than to the instrument as a whole.
-        const QString chp = QString(":SENS%1").arg(job.channel);
-        job.points = scpi.query(chp + ":SWE:POIN?").toInt();
-        job.ifbw = (int)scpi.query(chp + ":BAND:RES?").toDouble();
-        job.startHz = scpi.query(chp + ":FREQ:STAR?").toDouble();
-        job.stopHz = scpi.query(chp + ":FREQ:STOP?").toDouble();
-
-        // What can be calibrated on this channel?
-        //   reflection readable, and this channel covers every instrument port -> full   (green)
-        //   reflection readable, only some ports                               -> 1-port (yellow)
-        //   transmission only, or reflection already covered by another channel
-        //                                                                      -> thru   (orange)
-        const int want = 2 * job.points;
-        const int n11 = scpi.query(chp + ":DATA:CORR? S11").count(',') + 1;
-        const int n21 = scpi.query(chp + ":DATA:CORR? S21").count(',') + 1;
-        const bool haveReflection = (job.points > 0 && n11 == want);
-        const bool haveTransmission = (job.points > 0 && n21 == want);
-        const bool canThru = haveTransmission && instrumentPorts >= 2;
-
-        // Each channel is judged on its own measurements only -- never on what another channel
-        // happens to cover.
-        if (!isSna) {
-            // An ENA channel sweeps every S-parameter of the ports its traces name, so the most it
-            // can be calibrated for is a full SOLT over exactly those ports (single-port if only
-            // one port is involved).
-            job.level = (job.ports.size() >= 2) ? 2 : 1;
-        } else if (haveReflection && canThru && job.ports.size() == 1) {
-            job.level = 3;                    // reflection + transmission, the most available here
-        } else if (haveReflection) {
-            job.level = (job.ports.size() >= instrumentPorts) ? 2 : 1;
-        } else if (canThru) {
-            job.ports = QVector<int>() << 1 << 2;
-            job.level = 0;
-        } else {
-            job.level = 1;                    // nothing usable; the run reports the details
-        }
-
-        job.stepBase = base;
-        base += job.ports.size() * 3;                 // OPEN / SHORT / LOAD per port
-        for (int a = 0; a < job.ports.size(); a++)
-            for (int b = a + 1; b < job.ports.size(); b++)
-                base += 1;                            // one through per pair
-        if (job.level == 3)
-            base += 1;                                // the enhanced-response through
-
-        plan << job;
-
+    int items = 0;
+    foreach (const ChannelJob &job, plan) {
         QStringList ps;
         foreach (int p, job.ports) ps << QString::number(p);
         const QString level =
@@ -450,23 +323,24 @@ void MainWindow::readInstrumentSettings()
                 .arg(job.ifbw)
                 .arg(job.startHz / 1e9, 0, 'f', 3)
                 .arg(job.stopHz / 1e9, 0, 'f', 3);
+        items += job.ports.size() * 3;
+        for (int a = 0; a < job.ports.size(); a++)
+            for (int b = a + 1; b < job.ports.size(); b++)
+                items += 1;
+        if (job.level == 3) items += 1;
     }
 
     showPlan();
 
-    const QString transport = scpi.modeName();
-    scpi.close();
-
-    vnaReady = true;
-    QString model = idn.split(',').value(1);
+    QString model = result.model;
     if (model.isEmpty()) model = T("未知", "unknown");
     setWindowTitle(T("LibreCAL 电子校准 · %1", "LibreCAL Electronic Calibration · %1").arg(model));
     // The sweep is per channel, so it is shown next to each channel instead of here.
     ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 · %5")
                             .arg(model)
-                            .arg(nports > 0 ? QString::number(nports) : QString("?"))
+                            .arg(result.portCount > 0 ? QString::number(result.portCount) : QString("?"))
                             .arg(T("端口", "ports"))
-                            .arg(transport)
+                            .arg(result.transport)
                             .arg(T("%1 个通道", "%1 channel(s)").arg(plan.size())));
     ui->lblVnaInfo->setToolTip(T("点数与 IFBW 属于每个通道，显示在下方「校准项目」里",
                                  "Point count and IFBW belong to each channel; they are shown "
@@ -474,7 +348,7 @@ void MainWindow::readInstrumentSettings()
 
     onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",
             "Instrument settings read: %1 channel(s), %2 calibration item(s)")
-          .arg(plan.size()).arg(base));
+          .arg(plan.size()).arg(items));
     foreach (const QString &d, desc)
         onLog("  " + d);
 
@@ -777,6 +651,13 @@ void MainWindow::onError(const QString &msg)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (readerThread) {
+        QThread *t = readerThread;
+        readerThread = 0;
+        reader = 0;
+        t->quit();
+        t->wait();
+    }
     {
         QSettings s;
         s.setValue("vna/host", ui->edHost->text().trimmed());

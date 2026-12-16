@@ -6,6 +6,7 @@
 #include <QString>
 #include <QLabel>
 #include <QWidget>
+#include "instrumentreader.h"
 
 namespace Ui { class MainWindow; }
 class CalWorker;
@@ -28,6 +29,8 @@ public:
 private slots:
     void refreshPorts();
     void readInstrumentSettings();
+    void readInstrumentSettingsSync();   // blocking variant for the command-line modes
+    void onInstrumentRead(const InstrumentReadResult &result);
     void pollLibreCal();
     void rebuildSteps();
     void startCalibration();
@@ -43,27 +46,18 @@ protected:
     void closeEvent(QCloseEvent *event);
 
 private:
-    // One entry per channel that will be calibrated, in the order they run.
-    struct ChannelJob {
-        int channel;
-        QVector<int> ports;
-        int stepBase;        // first row of this channel in the steps table
-        int points;          // this channel's own sweep
-        int ifbw;
-        double startHz;
-        double stopHz;
-        int level;           // 3 = reflection+transmission, 2 = full SOLT, 1 = single port, 0 = thru
-    };
-
     void applyUiLanguage();
     void startChannel(int index);        // launch the worker for plan[index]
     QString planSummary() const;
     void showPlan();                     // one coloured row per channel
+    void applyReadResult(const InstrumentReadResult &result);
     QVector<QWidget *> planRows;         // rows created by showPlan()
 
     Ui::MainWindow *ui;
     CalWorker *worker;
     QThread *workerThread;
+    QThread *readerThread;               // instrument read running in the background
+    InstrumentReader *reader;
     QTimer *tempTimer;
     bool vnaReady;
     bool calReady;

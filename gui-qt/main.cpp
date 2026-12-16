@@ -68,7 +68,7 @@ int main(int argc, char *argv[])
     if (args.contains("--dump-plan")) {
         // Diagnostic: read the instrument, print the detected calibration plan and exit. Useful to
         // check what a multi-channel instrument will be asked to calibrate.
-        QMetaObject::invokeMethod(&w, "readInstrumentSettings", Qt::DirectConnection);
+        QMetaObject::invokeMethod(&w, "readInstrumentSettingsSync", Qt::DirectConnection);
         const QString text = w.planText();
         int li = args.indexOf("--log");
         if (li >= 0 && li + 1 < args.size()) {
@@ -90,7 +90,7 @@ int main(int argc, char *argv[])
         // The temperature gate would otherwise wait for a click; an automated run accepts it.
         if (QCheckBox *allow = w.findChild<QCheckBox *>("chkAllowUnstable"))
             allow->setChecked(true);
-        QMetaObject::invokeMethod(&w, "readInstrumentSettings", Qt::DirectConnection);
+        QMetaObject::invokeMethod(&w, "readInstrumentSettingsSync", Qt::DirectConnection);
         QMetaObject::invokeMethod(&w, "startCalibration", Qt::DirectConnection);
         QTimer *poll = new QTimer(&w);
         poll->setInterval(500);

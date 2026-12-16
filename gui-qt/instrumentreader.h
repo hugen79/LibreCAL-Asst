@@ -1,0 +1,55 @@
+#ifndef INSTRUMENTREADER_H
+#define INSTRUMENTREADER_H
+
+#include <QObject>
+#include <QString>
+#include <QVector>
+#include <QMetaType>
+
+// One entry per channel that will be calibrated, in the order they run.
+struct ChannelJob {
+    int channel;
+    QVector<int> ports;
+    int stepBase;        // first row of this channel in the steps table
+    int points;          // this channel's own sweep
+    int ifbw;
+    double startHz;
+    double stopHz;
+    int level;           // 3 = reflection+transmission, 2 = full SOLT, 1 = single port, 0 = thru
+};
+
+struct InstrumentReadConfig {
+    QString host, siclDevice, vxiDevice;
+    quint16 port;
+};
+
+struct InstrumentReadResult {
+    bool ok = false;
+    QString host;
+    QString error;       // transport failure text when !ok
+    QString idn;
+    QString model;
+    QString transport;
+    int portCount = 0;
+    QVector<ChannelJob> plan;
+};
+
+// Reads an instrument's channels, sweeps and calibration plan. This can block for the connection
+// timeout (a wrong address is tried over three transports), so the GUI runs it on a worker thread
+// instead of freezing the window while it waits.
+class InstrumentReader : public QObject
+{
+    Q_OBJECT
+public:
+    explicit InstrumentReader(const InstrumentReadConfig &cfg, QObject *parent = 0);
+    static InstrumentReadResult read(const InstrumentReadConfig &cfg);
+    InstrumentReadConfig cfg;
+public slots:
+    void run();
+signals:
+    void done(const InstrumentReadResult &result);
+};
+
+Q_DECLARE_METATYPE(InstrumentReadResult)
+
+#endif // INSTRUMENTREADER_H
