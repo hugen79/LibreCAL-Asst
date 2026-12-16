@@ -8,13 +8,14 @@
 
 ## 使用说明书
 
-中英文对照使用说明书：
+使用说明书分中文、英文两份，含界面截图与示意图：
 
-- `docs/LibreCAL-Asst-User-Manual-zh-en.md` — Markdown 源文件
-- `docs/LibreCAL-Asst-User-Manual-zh-en.docx` — Word 版
-- `docs/LibreCAL-Asst-User-Manual-zh-en.pdf` — PDF 版
+| 语言 | Markdown | Word | PDF |
+|---|---|---|---|
+| 中文 | `docs/LibreCAL-Asst-User-Manual-zh.md` | `docs/LibreCAL-Asst-User-Manual-zh.docx` | `docs/LibreCAL-Asst-User-Manual-zh.pdf` |
+| English | `docs/LibreCAL-Asst-User-Manual-en.md` | `docs/LibreCAL-Asst-User-Manual-en.docx` | `docs/LibreCAL-Asst-User-Manual-en.pdf` |
 
-发布目录 `deploy\` 中也附有 Word 与 PDF 版本。
+图片在 `docs/figures/` 中。发布包为 `LibreCAL-Asst.zip`（`deploy\` 目录的压缩包），其中也附有 Word 与 PDF 说明书。
 
 ## 两种交付形态
 
