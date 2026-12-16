@@ -6,16 +6,20 @@
 界面跟随系统语言自动切换中英文；exe 与窗口使用 LibreCAL 官方图标
 （`resources/librecal.icns` / `librecal.svg`，取自 [jankae/LibreCAL](https://github.com/jankae/LibreCAL)）。
 
+## 界面
+
+![LibreCAL-Asst 主界面](../docs/figures/main-window-zh.png)
+
 ## 使用说明书
 
 使用说明书分中文、英文两份，含界面截图与示意图：
 
 | 语言 | Markdown | Word | PDF |
 |---|---|---|---|
-| 中文 | `docs/LibreCAL-Asst-User-Manual-zh.md` | `docs/LibreCAL-Asst-User-Manual-zh.docx` | `docs/LibreCAL-Asst-User-Manual-zh.pdf` |
-| English | `docs/LibreCAL-Asst-User-Manual-en.md` | `docs/LibreCAL-Asst-User-Manual-en.docx` | `docs/LibreCAL-Asst-User-Manual-en.pdf` |
+| 中文 | [md](../docs/LibreCAL-Asst-User-Manual-zh.md) | [docx](../docs/LibreCAL-Asst-User-Manual-zh.docx) | [pdf](../docs/LibreCAL-Asst-User-Manual-zh.pdf) |
+| English | [md](../docs/LibreCAL-Asst-User-Manual-en.md) | [docx](../docs/LibreCAL-Asst-User-Manual-en.docx) | [pdf](../docs/LibreCAL-Asst-User-Manual-en.pdf) |
 
-图片在 `docs/figures/` 中。发布包为 `LibreCAL-Asst.zip`（`deploy\` 目录的压缩包），其中也附有 Word 与 PDF 说明书。
+图片在 [`docs/figures/`](../docs/figures/) 中。发布包为 `LibreCAL-Asst.zip`（`deploy\` 目录的压缩包），其中也附有 Word 与 PDF 说明书。
 
 ## 两种交付形态
 
@@ -118,7 +122,7 @@ python pack_standalone.py
 ## VXI-11 实现要点
 
 Qt 没有 VXI-11 客户端，[vxi11.cpp](vxi11.cpp) 用 `QTcpSocket`/`QUdpSocket` 手写了最小实现。
-实机上踩到三个坑，都记录在代码注释里：
+实机上踩到几个坑，都记录在代码注释里：
 
 1. **端口映射器只认 UDP。** 这台 E5071C 对 TCP 的 `GETPORT` 返回端口 0，必须走 UDP 才能
    拿到真正的 VXI-11 端口（实测 49157）。
@@ -132,11 +136,12 @@ Qt 没有 VXI-11 客户端，[vxi11.cpp](vxi11.cpp) 用 `QTcpSocket`/`QUdpSocket
 
 ## LibreCAL 串口协议
 
-与 [ZeenkoVNA](../ZeenkoVNA/src/core/librecal.cpp) 的做法一致：
+与 ZeenkoVNA 的做法一致：
 
 - 打开串口后断言 DTR/RTS 并等 200 ms，否则 CDC 栈不应答
 - 命令以 CRLF 结尾，回显要跳过，`ERROR` 视为失败
-- 切换标准件给 8 秒超时（继电器动作慢），切换后等 3–3.5 秒再测
+- 切换标准件给 8 秒超时（继电器动作慢）；切换后的稳定等待：GUI 为 300 ms（E5071C）/ 900 ms（SNA），
+  Python 驱动为 3 秒（直通 5 秒）
 - 系数按索引逐点读：` :COEFFicient:NUMber? <set> <name>` 取点数，
   再 `:COEFFicient:GET? <set> <name> <i>` 逐行取（无 END 终止符）
 
@@ -166,6 +171,6 @@ librecal-asst.exe --selftest <ip> 9,17 --calibrate ^
 ## 已知限制
 
 - 隔离项（EX）写 0。实测泄漏 0.0002–0.005，代价可忽略。
-- 频率范围固定 300 kHz–8.5 GHz（LibreCAL FACTORY 数据的上限）。
-- 每个标准件切换后固定等待 3–3.5 秒，一轮 4 端口校准约 10 分钟；这段等待换来了
-  在实机上稳定可复现的结果。
+- LibreCAL 的 FACTORY 系数覆盖约 9 kHz–8.5 GHz（本模块）；超出范围的扫描会被拒绝并提示。
+- 切换标准件后等待 300 ms（E5071C）/ 900 ms（SNA），期间检查幅度是否合理；Python 驱动默认
+  等待 3 秒（直通 5 秒）并在幅度异常时重试。

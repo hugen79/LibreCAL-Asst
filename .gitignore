@@ -21,3 +21,9 @@ deploy/
 *.qm
 
 # keep data JSON files: they are part of the verified calibration record
+
+# Python environment / IDE
+.venv/
+.pytest_cache/
+.idea/
+.vscode/

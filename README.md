@@ -6,10 +6,41 @@ coefficient arrays so the VNA applies the correction itself.
 
 No cal-kit model, no polynomial fit, no fit residual: the reference is the LibreCAL's measured data.
 
+## Qt GUI
+
+A native Windows GUI (`gui-qt/`, C++ / Qt 5.5.1, Windows XP–11) runs the same calibration engine:
+
+- detects every measurement channel and port automatically and calibrates each channel independently;
+- chooses the strongest calibration a channel can take: full SOLT, single-port, response (through), or
+  enhanced response (reflection + transmission);
+- verifies the result and reports the worst through error per channel;
+- the LibreCAL module switches standards by itself — the run is automatic, the window stays responsive
+  and the instrument state is restored afterwards.
+
+![LibreCAL-Asst main window](docs/figures/main-window-en.png)
+
+| Manual | Markdown | Word | PDF |
+|---|---|---|---|
+| English | [English](docs/LibreCAL-Asst-User-Manual-en.md) | [DOCX](docs/LibreCAL-Asst-User-Manual-en.docx) | [PDF](docs/LibreCAL-Asst-User-Manual-en.pdf) |
+| 中文 | [中文](docs/LibreCAL-Asst-User-Manual-zh.md) | [DOCX](docs/LibreCAL-Asst-User-Manual-zh.docx) | [PDF](docs/LibreCAL-Asst-User-Manual-zh.pdf) |
+
+The Windows release package is `LibreCAL-Asst.zip`. Build and deployment notes are in
+[gui-qt/README.md](gui-qt/README.md).
+
 ## What is in here
+
 
 Only what was exercised on real hardware. The bench setup and every measured number are in
 [docs/verified.md](docs/verified.md); the instrument notes are in [docs/e5071c.md](docs/e5071c.md).
+
+| Path | Contents |
+|---|---|
+| `gui-qt/` | Qt GUI for Windows (C++), deployment notes |
+| `librecal_asst/` | Python package and command-line tools |
+| `gui/` | browser-based GUI (legacy, E5071C) on the same Python engine |
+| `docs/` | bench notes, user manual (English / 中文) and figures |
+| `data/` | recorded verification results and the FACTORY coefficient cache |
+| `tests/` | hardware-free solver tests |
 
 Support for other VNAs (E5062A, E8358A) was studied but not implemented — see
 [docs/instruments.md](docs/instruments.md).
@@ -54,7 +85,11 @@ the standards get noisy.
 
 ## Install
 
+Python 3.9 or newer.
+
 ```
+pip install .                          # package + dependencies
+# or, when running from this checkout:
 pip install pyvisa pyvisa-py pyserial
 ```
 
