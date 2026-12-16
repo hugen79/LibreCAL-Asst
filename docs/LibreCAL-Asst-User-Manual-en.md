@@ -216,8 +216,3 @@ Worst through error measured with an E5071C (4 ports) and a LibreCAL module (cor
 | 1601 pts / 30 Hz | same (about 78 minutes total) | 0.00015 / 0.00012 / 0.00000 |
 
 Another 4-port verification at 201 points / 300 Hz: 48 coefficient arrays, worst through error across the six pairs 0.00063.
-
-![Figure 4 Measured worst through error](figures/accuracy-en.png)
-
-*Figure 4  Measured worst through error (201 pts / 70 kHz, 1601 pts / 300 Hz, 1601 pts / 30 Hz)*
-
