@@ -6,6 +6,43 @@ from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_software_export_rejects_mismatched_sweep(self):
+        device = AV3656B.__new__(AV3656B)
+        device.link = Mock(channel=1)
+        device.link.identify.return_value = 'sim'
+        device.inspect = Mock()
+        device.freq = [100000., 200000.]
+        device.bw = 300
+        with self.assertRaisesRegex(AvError, 'profile mismatch'):
+            device.export(dict(mode='software-only', idn='sim', channel=1,
+                               freq=[100000., 200000.], ifbw=30000), 'unused.s2p')
+        device.link.write.assert_not_called()
+
+    def test_software_export_order_and_no_upload(self):
+        import tempfile
+        from pathlib import Path
+        from librecal_asst.av3656b import PARAMS
+        device = AV3656B.__new__(AV3656B)
+        v = device.link = Mock(channel=1)
+        v.identify.return_value = 'sim'
+        v.correction_on.return_value = False
+        v.query.side_effect = ['trace', 'ON', '1', 'IMMediate']
+        v.measurements.return_value = {'S11': 'trace'}
+        device.inspect = Mock()
+        device.freq = [100000., 200000.]
+        device.grid = Mock(return_value=device.freq)
+        device.bw = v.ifbw.return_value = 300
+        device.sample = Mock(return_value={s: [complex(i/10,-i/10)]*2 for i,s in enumerate(PARAMS,1)})
+        profile = dict(mode='software-only', idn='sim', channel=1, freq=device.freq, ifbw=300,
+                       terms={k: [[int(k[:2] in ('ER','ET')),0]]*2 for k in KEYS})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'check.s2p'
+            device.export(profile, path)
+            self.assertEqual(list(map(float, path.read_text().splitlines()[1].split())),
+                             [100000., .1,-.1,.2,-.2,.3,-.3,.4,-.4])
+        v.set_correction.assert_not_called()
+        self.assertEqual([x.args[0] for x in v.command.call_args_list], ['INIT:CONT OFF', 'INIT:CONT ON'])
+
     def test_kit_classes_are_not_standard_numbers(self):
         dev = AV3656B.__new__(AV3656B)
         dev.inspect = Mock()

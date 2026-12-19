@@ -42,3 +42,18 @@ python -m librecal_asst.av3656b info --host <IP>
 python -m librecal_asst.av3656b calibrate --host <IP> --channel 1 --librecal COM11
 Replace COM11 with your serial port. The second command writes calibration without prompting.
 请替换实际串口号。第二条命令无需确认即写入校准。
+
+无需机内初始化的软件修正 / Software-only calibration from an uncalibrated state
+
+仅 Python 命令行，不能使面板显示校正结果。使用四条原生 S 参数迹线、立即触发、机内修正 OFF。
+在源码根目录运行（Python 3.9+、pyserial）。先同号连接 LibreCAL，待温度稳定后运行 software。
+通过后再接被测件，保持电缆、参考面、功率、端口和扫描不变，用 export 保存新的 50 Ω S2P。
+输出文件必须是新文件。不能把其他仪器、其他接线或旧扫描的系数当作通用校准模板。
+
+Python CLI only, not front-panel correction. Use the four S-parameter traces, Immediate trigger and
+correction OFF. Run from the source root with Python 3.9+ and pyserial. Connect matching LibreCAL
+ports for software, then connect the DUT for export. Keep the same cables, reference planes, power,
+ports and sweep. Use new filenames. Touchstone output assumes 50 ohms, order S11 S21 S12 S22.
+
+python -m librecal_asst.av3656b software --host <IP> --channel 1 --librecal COM11 --profile cal.json
+python -m librecal_asst.av3656b export --host <IP> --channel 1 --profile cal.json --out dut.s2p

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import time
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from uuid import uuid4
 from .av3629a.instrument import AV3629A, AvError, SCORR_ORDER
 from .calibration import load_truth, solve
 from .librecal import LibreCAL
+from .solvers import PortTerms, correct_two_port, model_forward
 
 PARAMS = ('S11', 'S21', 'S12', 'S22')
 STANDARDS = ('OPEN', 'SHORT', 'LOAD')
@@ -60,6 +62,21 @@ def addressed(cmd, channel):
         if cmd.startswith(prefix + ':'):
             return prefix + str(channel) + cmd[len(prefix):]
     return f'INIT{channel}:IMM' if cmd == 'INIT:IMM' else cmd
+
+
+def software_correct(terms, data):
+    """Check the inverse against the measured four complex traces before exporting."""
+    n = len(terms.freqs)
+    raw = {'m'+sp[1:]: validate(data[sp], n, sp) for sp in PARAMS}
+    result = correct_two_port(terms, raw)
+    for i in range(n):
+        g = {(int(sp[1]), int(sp[2])): result[sp.lower()][i] for sp in PARAMS}
+        for src, rcv in ((1,2), (2,1)):
+            predicted = model_forward(terms, i, src, rcv, g)
+            for port, value in zip((src, rcv), predicted):
+                if not abs(value - data[f'S{port}{src}'][i]) < 1e-7:
+                    raise AvError(f'software inverse did not converge at point {i+1}')
+    return {sp: validate(result[sp.lower()], n, sp) for sp in PARAMS}
 
 
 class _Channel(AV3629A):
@@ -266,11 +283,14 @@ class AV3656B:
         compare(self._coef('ES,2,2'), slots['ET,1,2'], 'reverse tracking', 1e-6)
         v.check('readback')
 
-    def calibrate(self, cal, log=print):
+    def calibrate(self, cal, log=print, *, software=False):
         log(self.inspect())
         v = self.link
-        if (v.query('SENS:CORR:COLL:METH?').upper() != 'SPARSOLT' or
-                v.query('SENS:CORR:COLL:METH:TYPE?').upper() != 'SOLT2'):
+        if software:
+            if v.correction_on() or not all(sp in v.measurements() for sp in PARAMS):
+                raise AvError('software mode requires correction OFF and four existing traces')
+        elif (v.query('SENS:CORR:COLL:METH?').upper() != 'SPARSOLT' or
+              v.query('SENS:CORR:COLL:METH:TYPE?').upper() != 'SOLT2'):
             raise AvError('channel not initialized for SOLT2; no coefficients written')
         v.check('SOLT2 readiness')
         info = cal.identify()
@@ -290,13 +310,13 @@ class AV3656B:
             raise AvError('unknown selected measurement')
         try:
             with v.temporary_traces():
-                return self._measure(cal, log)
+                return self._measure(cal, log, software, info['serial'])
         finally:
             if sel:
                 v.write(f'CALC:PAR:SEL "{sel}"')
             v.command(f'CALC{active}:PAR:SEL "{original}"')
 
-    def _measure(self, cal, log):
+    def _measure(self, cal, log, software, serial):
         v = self.link
         cont = v.query('INIT:CONT?')
         state = v.query('SENS:CORR:STAT?')
@@ -313,7 +333,8 @@ class AV3656B:
             v.command('INIT:CONT OFF')
             # On uninitialized channels even redundant OFF is rejected. Never run
             # COLL:SAVE as a fallback: it can overwrite other channels.
-            v.command('SENS:CORR:STAT OFF')
+            if not software:
+                v.command('SENS:CORR:STAT OFF')
             raw = {}
             for p in (1,2):
                 sp = f'S{p}{p}'
@@ -328,41 +349,92 @@ class AV3656B:
             if not all(e < 1e-6 for e in fit.values()) or self.grid() != self.freq or v.ifbw() != self.bw:
                 raise AvError('solve failed or sweep changed')
             coef, slots = banks(terms)
-            writing = True
-            self._upload(coef, slots)
+            if not software:
+                writing = True
+                self._upload(coef, slots)
             results = {}
+            def repeat():
+                if software:
+                    return software_correct(terms, self.sample(PARAMS, False))
+                return self.sample(PARAMS, True)
             for std in STANDARDS:
                 cal.release()
                 for p in (1,2): cal.set_port(p, std)
                 time.sleep(1)
-                for sp, a in self.sample(('S11','S22'), True).items():
+                traces = repeat()
+                for sp in ('S11','S22'):
+                    a = traces[sp]
                     label = sp+' '+std
                     results[label] = compare(a, truth[std[0].lower()+sp[1]], label, .05)
             cal.release(); cal.set_port(1, 'THROUGH', 2); time.sleep(2)
-            for sp, a in self.sample(PARAMS, True).items():
+            for sp, a in repeat().items():
                 results[sp] = compare(a, truth['thru_12'][sp.lower()], sp, .05)
             if self.grid() != self.freq or v.ifbw() != self.bw:
                 raise AvError('sweep changed during verification')
+            if software:
+                return dict(mode='software-only', idn=v.identify(), module=serial,
+                            channel=v.channel, freq=self.freq, ifbw=self.bw, verification=results,
+                            terms={k: [[z.real,z.imag] for z in a] for k,a in slots.items()})
             passed = True
             return results
         finally:
             try:
-                v.set_correction(passed or (not writing and state in ('1','ON')))
+                if not software:
+                    v.set_correction(passed or (not writing and state in ('1','ON')))
                 v.write('INIT:CONT '+cont)
                 v.check('restore')
             finally:
                 cal.release()
 
 
+    def export(self, profile, output):
+        self.inspect()
+        v = self.link
+        if (profile['mode'] != 'software-only' or profile['idn'] != v.identify() or
+                profile['channel'] != v.channel or profile['freq'] != self.freq or
+                profile['ifbw'] != self.bw or v.correction_on()):
+            raise AvError('profile mismatch or instrument correction enabled')
+        t = PortTerms(self.freq, (1,2))
+        for key in KEYS:
+            kind,r,s = key.split(',')
+            idx = int(r) if r == s else (int(r),int(s))
+            getattr(t, kind.lower())[idx] = [complex(*pair) for pair in profile['terms'][key]]
+        banks(t)
+        v.setup_traces(PARAMS)
+        sel = v.query('CALC:PAR:SEL?')
+        cont = v.query('INIT:CONT?')
+        if (sel not in v.measurements().values() or cont not in ('ON','OFF','1','0') or
+                int(v.query('SERV:CHAN:ACT?')) != v.channel or not v.query('TRIG:SOUR?').upper().startswith('IMM')):
+            raise AvError('select the target measurement and use Immediate trigger')
+        try:
+            v.command('INIT:CONT OFF')
+            corrected = software_correct(t, self.sample(PARAMS, False))
+            if self.grid() != self.freq or v.ifbw() != self.bw:
+                raise AvError('sweep changed')
+        finally:
+            v.write(f'CALC:PAR:SEL "{sel}"')
+            v.command('INIT:CONT '+cont)
+        with open(output, 'x', encoding='ascii') as fh:
+            print('# Hz S RI R 50', file=fh)
+            for i, f in enumerate(self.freq):
+                print(f, *(x for sp in PARAMS for x in (corrected[sp][i].real,corrected[sp][i].imag)),file=fh)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action', choices=['info','kit-info','calibrate'])
+    ap.add_argument('action', choices=['info','kit-info','calibrate','software','export'])
+    ap.add_argument('--profile')
+    ap.add_argument('--out')
     ap.add_argument('--host', required=True)
     ap.add_argument('--channel', type=int, default=1)
     ap.add_argument('--librecal')
     args = ap.parse_args()
-    if args.action == 'calibrate' and not args.librecal:
+    if args.action in ('calibrate','software') and not args.librecal:
         ap.error('calibrate requires --librecal COMx')
+    if args.action in ('software','export') and not args.profile:
+        ap.error('specify --profile FILE.json')
+    if args.action == 'export' and not args.out:
+        ap.error('specify --out FILE.s2p')
     device = AV3656B(args.host, channel=args.channel)
     try:
         if args.action == 'info':
@@ -372,10 +444,19 @@ if __name__ == '__main__':
             print('Kit:', *kit)
             for name, standards in classes.items():
                 print(name, ', '.join(f'SST{i}: #{x} {label}' for i, (x, label) in enumerate(standards, 1)))
+        elif args.action == 'export':
+            with open(args.profile, encoding='utf8') as source:
+                device.export(json.load(source), args.out)
         else:
             module = LibreCAL.open(args.librecal)
             try:
-                print('mean, max:', device.calibrate(module))
+                if args.action == 'software':
+                    result = device.calibrate(module, software=True)
+                    with open(args.profile, 'x', encoding='utf8') as output:
+                        json.dump(result, output, allow_nan=False)
+                    print('software only, mean / max:', result['verification'])
+                else:
+                    print('mean, max:', device.calibrate(module))
             finally:
                 module.close()
     finally:
