@@ -488,6 +488,7 @@ class AvSession {
             write(calc() + QString("DATA SCORR%1,").arg(i+1) + payload(terms[i]), 100);
         }
         for (int i = 0; i < 12; ++i) readback(false, i, terms[i]);
+        readback(true, es22, terms[et12]);
         for (const char *sp : params) {
             checkpoint();
             select(names[sp].last());

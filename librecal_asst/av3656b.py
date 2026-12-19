@@ -277,6 +277,12 @@ class AV3656B:
         for i, key in enumerate(KEYS, 1):
             v._scorr(i, slots[key])
             v.check(f'SCORR{i}')
+        # Uninitialized firmware may alias several SCORR slots despite reporting
+        # SPARSOLT. Check after the last write, before applying any measurement.
+        for i, key in enumerate(KEYS, 1):
+            compare(v._scorr(i) or [], slots[key], f'pre-apply SCORR{i} {key}', 1e-6)
+        compare(self._coef('ES,2,2'), slots['ET,1,2'], 'pre-apply reverse tracking', 1e-6)
+        v.check('pre-apply readback')
         v._apply()
         for i, key in enumerate(KEYS, 1):
             compare(v._scorr(i) or [], slots[key], key, 1e-6)

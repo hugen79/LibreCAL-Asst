@@ -6,6 +6,26 @@ from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_aliased_slots_are_not_applied(self):
+        from unittest.mock import patch
+        dev = AV3656B.__new__(AV3656B)
+        v = dev.link = Mock()
+        v.query.return_value = '1'
+        slots = {key: [complex(i), complex(i, 1)] for i, key in enumerate(KEYS, 1)}
+        coef = dict(slots)
+        coef['ES,2,2'] = slots['ET,1,2']
+        dev._coef = Mock(side_effect=coef.__getitem__)
+        memory = {}
+        def scorr(index, values=None):
+            address = (index - 1) % 3 if index != 12 else 3
+            if values is None:
+                return memory[address]
+            memory[address] = values
+        v._scorr.side_effect = scorr
+        with patch('librecal_asst.av3656b.time.sleep'), self.assertRaisesRegex(AvError, 'pre-apply SCORR1'):
+            dev._upload(coef, slots)
+        v._apply.assert_not_called()
+
     def test_batch_rejects_invalid_channel_list_before_io(self):
         from librecal_asst.av3656batch import batch
         cal = Mock()
