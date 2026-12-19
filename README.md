@@ -32,6 +32,12 @@ so keep backups and stop if the panel freezes. See
 [AV3656B quick start](docs/AV3656B.txt) and
 [bench notes](docs/av3656b.md). This does not enable the AV3629A.
 
+**Combination reliability (2026-12-19):** single-channel Python calibration passed at 201–8001 points,
+30 kHz–100 Hz and several point/IFBW combinations; Qt auto-init, seed generation, S-parameter subsets
+and 2/3-channel baselines passed. One Qt run with three channels and 8001 points hung during coefficient
+upload and required an SNA restart; two-channel 8001-point retests passed. Treat three-channel,
+high-point-count runs as unverified and keep backups. Details are in the bench notes.
+
 ![LibreCAL-Asst main window](docs/figures/main-window-en.png)
 
 | Manual | Markdown | Word | PDF |

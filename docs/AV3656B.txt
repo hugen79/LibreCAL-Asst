@@ -26,6 +26,20 @@ LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
 0.05 是复数绝对差的异常拦截阈值，不是精度指标。同一模块的复测不能代替独立验证件。
 测试中 100 kHz 首点对噪声较敏感，需要较高重复性时可先试 300 Hz IFBW。
 
+组合可靠性实测（2026-12-19）：Python 单通道 201–8001 点、30 kHz–100 Hz 及多组点/带宽组合通过；
+Qt 自动初始化/种子生成（801 点 3 kHz、1601 点 1 kHz）、多种 S 参数子集和 2/3 通道 201 点通过。
+一次 3 通道、8001 点 Qt 运行在系数上传阶段失去响应；重启 SNA 后 2 通道 8001 点复测通过，但未复现
+该异常。3 通道+高点数仍属未充分验证组合：运行前备份完整状态和种子，出现冻结、超时或弹窗时停止并
+重启 SNA。详细记录见技术文档 docs/av3656b.md。
+
+Combination reliability (2026-12-19): single-channel Python calibration passed at 201–8001 points,
+30 kHz–100 Hz and several point/bandwidth combinations; Qt auto-init/seed generation (801 points/
+3 kHz and 1601 points/1 kHz), S-parameter subsets and 2/3-channel baselines passed. One Qt run with
+three channels and 8001 points lost communication during coefficient upload; after an SNA restart,
+two-channel 8001-point tests passed but the failure did not reproduce. Treat three-channel,
+high-point-count runs as unverified: back up the full state and seeds, and stop/restart SNA if the
+panel freezes, a query times out or a modal appears. See docs/av3656b.md for details.
+
 Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV3629A.
 1. Back up all channels. The GUI overwrites the listed channels in order and stops on failure;
    an already initialized channel is not rolled back automatically.
