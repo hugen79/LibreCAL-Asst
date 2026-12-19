@@ -51,6 +51,18 @@ SCORR_ORDER = [
 MAX_IFBW = 40000
 MIN_FREQ, MAX_FREQ = 300000.0, 9000000000.0
 
+
+def _error_is_clean(text: str) -> bool:
+    """SYST:ERR? clean reply.
+
+    The AV3629A answers ``0,No error``; the AV3656B (firmware 1.3.0) answers the Chinese
+    ``没有错误``. Both mean the queue is clean.
+    """
+    s = (text or '').strip()
+    if s.startswith('0,') or s.startswith('+0,'):
+        return True
+    return s in ('没有错误', '无错误', 'No error', '0')
+
 #: The correction engine on firmware 1.2.5 does **not** use the reverse transmission terms.
 #:
 #: Scaling ET_21 by 0.25/0.5/1/2/4 moves the corrected S21 to 4.24/2.06/1.00/0.49/0.24 — exactly 1/ET.
@@ -165,14 +177,14 @@ class AV3629A:
         out = []
         for _ in range(limit):
             e = self.error()
-            if e == '<no answer>' or e.startswith('0,'):
+            if e == '<no answer>' or _error_is_clean(e):
                 break
             out.append(e)
         return out
 
     def check(self, what: str) -> None:
         e = self.error()
-        if not e.startswith('0,'):
+        if not _error_is_clean(e):
             raise AvError(f'{what}: {e}')
 
     # ── identity ────────────────────────────────────────────────────────────
@@ -361,7 +373,7 @@ class AV3629A:
         for k, kind, r, s, vals in ordered:
             self._scorr(k, vals)
             e = self.error()
-            if not e.startswith('0,'):
+            if not _error_is_clean(e):
                 raise AvError(f'SCORR{k} ({kind},{r},{s}): {e}')
         return {k: vals for k, _, _, _, vals in ordered}
     def _readback(self, written: dict) -> int:
@@ -386,7 +398,7 @@ class AV3629A:
             self.write('SENS:CORR:COLL:APPLy')
             time.sleep(0.1)
             e = self.error()
-            if not e.startswith('0,'):
+            if not _error_is_clean(e):
                 raise AvError(f'APPLy for {sp}: {e}')
         self.set_correction(True)
 
