@@ -1,9 +1,11 @@
-"""Experimental CH1 SOLT2 for CETC41 AV3656B 1.3.0. No preset or sweep changes."""
+"""Experimental single-channel-at-a-time SOLT2 for CETC41 AV3656B 1.3.0."""
 from __future__ import annotations
 
 import argparse
 import math
 import time
+from contextlib import contextmanager
+from uuid import uuid4
 
 from .av3629a.instrument import AV3629A, AvError, SCORR_ORDER
 from .calibration import load_truth, solve
@@ -53,9 +55,101 @@ def banks(terms):
     return coef, slots
 
 
+def addressed(cmd, channel):
+    for prefix in ('CALC', 'SENS'):
+        if cmd.startswith(prefix + ':'):
+            return prefix + str(channel) + cmd[len(prefix):]
+    return f'INIT{channel}:IMM' if cmd == 'INIT:IMM' else cmd
+
+
+class _Channel(AV3629A):
+    def __init__(self, host, port, channel):
+        if not 1 <= channel <= 64:
+            raise ValueError('invalid channel')
+        self.channel = channel
+        super().__init__(host, port)
+
+    def write(self, cmd):
+        super().write(addressed(cmd, self.channel))
+
+    def _scorr(self, k, values=None):
+        if values is None:
+            return parse_coef(self.query(f'CALC:DATA? SCORR{k}', timeout=60), self.points())
+        # The older driver's direct sendall would silently address CH1.
+        self.write(f'CALC:DATA SCORR{k},' + ','.join(f'{z.real:.11e},{z.imag:.11e}' for z in values))
+        time.sleep(.1)
+
+    def command(self, cmd):
+        self.write(cmd)
+        time.sleep(.2)
+        self.check(cmd)
+
+    def set_correction(self, on):
+        # A fresh measurement rejects even OFF when it has no calibration.
+        wanted = ('1', 'ON') if on else ('0', 'OFF')
+        if self.query('SENS:CORR:STAT?') not in wanted:
+            super().set_correction(on)
+            self.check('switch correction')
+            if self.query('SENS:CORR:STAT?') not in wanted:
+                raise AvError('correction switch did not change')
+
+    def catalogue(self):
+        fields = [part.strip().strip('"\'') for part in self.query('CALC:PAR:CAT?').split(',')]
+        self.check('measurement catalogue')
+        if len(fields) % 2 or not all(fields) or any(any(c in x for c in '\r\n;"\'') for x in fields):
+            raise AvError('invalid measurement catalogue')
+        pairs = list(zip(fields[::2], fields[1::2]))
+        self._measurements = {s.upper(): name for name, s in pairs}
+        if not set(PARAMS).intersection(self._measurements):
+            raise AvError('no S-parameter measurements')
+        return pairs
+
+    @contextmanager
+    def temporary_traces(self):
+        before = self.catalogue()
+        missing = [s for s in PARAMS if s not in self._measurements]
+        if not missing:
+            yield
+            return
+        windows = {int(x) for x in self.query('DISP:CAT?').strip('"').split(',')}
+        win = next((i for i in range(1, 33) if i not in windows), None)
+        if not win or self.query(f'DISP:WIND{win}:STAT?') not in ('OFF', '0'):
+            raise AvError('no free window')
+        prefix = f'DISP:WIND{win}'
+        def traces():
+            value = self.query(prefix+':CAT?').strip('"')
+            self.check('window catalogue')
+            return set(map(int, value.split(','))) if value else set()
+        owned = []
+        self.command(prefix+':STAT ON')
+        try:
+            if traces():
+                raise AvError('new window is not empty')
+            for i, sp in enumerate(missing, 1):
+                name = 'LCA' + uuid4().hex[:8].upper() + sp
+                self.command(f"CALC:PAR:DEF '{name}',{sp}")
+                owned.append((name, sp, i))
+                self.command(f"{prefix}:TRAC{i}:FEED '{name}'")
+            if traces() != {i for _, _, i in owned} or self.catalogue() != before + [(x,y) for x,y,_ in owned]:
+                raise AvError('unexpected temporary trace layout')
+            yield
+        finally:
+            for name, sp, i in reversed(owned):
+                if (name, sp) not in self.catalogue():
+                    raise AvError('measurement changed; check temporary window manually')
+                if i in traces():
+                    self.command(f'{prefix}:TRAC{i}:DEL')
+                self.command(f"CALC:PAR:DEL '{name}'")
+            if traces():
+                raise AvError('unexpected traces; temporary window left open')
+            self.command(prefix+':STAT OFF')
+            if self.catalogue() != before:
+                raise AvError('measurement catalogue not restored')
+
+
 class AV3656B:
-    def __init__(self, host, port=1024):
-        self.link = AV3629A(host, port)  # reuse only the socket and shared SCPI primitives
+    def __init__(self, host, port=1024, channel=1):
+        self.link = _Channel(host, port, channel)
 
     def close(self):
         self.link.close()
@@ -74,7 +168,7 @@ class AV3656B:
         if len(fields) != 4 or fields[:2] != ['CETC41', 'AV3656B'] or fields[3] != '1.3.0':
             raise AvError('requires CETC41 AV3656B firmware 1.3.0')
         v.check('initial error queue')
-        v.setup_traces(PARAMS)
+        v.catalogue()
         self.freq = self.grid()
         self.bw = v.ifbw()
         self.seconds = v.sweep_time()
@@ -101,19 +195,19 @@ class AV3656B:
         return data
 
     def _coef(self, key):
-        return parse_coef(self.link.query('SENS1:CORR:COEF? '+key), len(self.freq))
+        return parse_coef(self.link.query('SENS:CORR:COEF? '+key), len(self.freq))
 
     def _upload(self, coef, slots):
         v = self.link
         v.select('S11')
-        v.write('SENS1:CORR:COEF:METH:SOLT2 1,2')
+        v.write('SENS:CORR:COEF:METH:SOLT2 1,2')
         v.check('SOLT2')
         for key in KEYS:
             block = ','.join(f'{z.real:.11e},{z.imag:.11e}' for z in coef[key])
-            v.write('SENS1:CORR:COEF '+key+','+block)
+            v.write('SENS:CORR:COEF '+key+','+block)
             time.sleep(.08)
             v.check(key)
-        v.write('SENS1:CORR:COEF:SAVE')
+        v.write('SENS:CORR:COEF:SAVE')
         time.sleep(.6)
         if v.query('*OPC?') not in ('1', '+1'):
             raise AvError('COEF save incomplete')
@@ -137,10 +231,31 @@ class AV3656B:
         info = cal.identify()
         if not info['stable'] or info['ports'] != 4 or any(cal.get_port(p) != 'NONE' for p in range(1, 5)):
             raise AvError('requires stable idle four-port LibreCAL')
+        active = int(v.query('SERV:CHAN:ACT?'))
+        original = v.query(f'CALC{active}:PAR:SEL?').strip('"')
+        if not 1 <= active <= 64 or original not in v.query(f'CALC{active}:PAR:CAT?').split(',')[::2] or any(x in original for x in ';"\r\n'):
+            raise AvError('cannot restore active measurement')
+        existing = [name for name, _ in v.catalogue()]
         sel = v.query('CALC:PAR:SEL?').strip('"')
+        if sel == 'no selected measurment.':
+            if v.error() != sel:
+                raise AvError('unknown selected measurement')
+            sel = None
+        elif sel not in existing:
+            raise AvError('unknown selected measurement')
+        try:
+            with v.temporary_traces():
+                return self._measure(cal, log)
+        finally:
+            if sel:
+                v.write(f'CALC:PAR:SEL "{sel}"')
+            v.command(f'CALC{active}:PAR:SEL "{original}"')
+
+    def _measure(self, cal, log):
+        v = self.link
         cont = v.query('INIT:CONT?')
         state = v.query('SENS:CORR:STAT?')
-        if not sel or cont not in ('ON','OFF','0','1') or state not in ('ON','OFF','0','1') or not v.query('TRIG:SOUR?').upper().startswith('IMM'):
+        if cont not in ('ON','OFF','0','1') or state not in ('ON','OFF','0','1') or not v.query('TRIG:SOUR?').upper().startswith('IMM'):
             raise AvError('check selected trace and immediate trigger mode')
         def source(name):
             rows = cal.coefficient('FACTORY', name)
@@ -150,7 +265,10 @@ class AV3656B:
         truth = load_truth(self.freq, source, (1,2), [(1,2)])
         writing = passed = False
         try:
-            v.prepare_for_raw()
+            v.command('INIT:CONT OFF')
+            # On uninitialized channels even redundant OFF is rejected. Never run
+            # COLL:SAVE as a fallback: it can overwrite other channels.
+            v.command('SENS:CORR:STAT OFF')
             raw = {}
             for p in (1,2):
                 sp = f'S{p}{p}'
@@ -185,7 +303,7 @@ class AV3656B:
         finally:
             try:
                 v.set_correction(passed or (not writing and state in ('1','ON')))
-                v.write(f'CALC:PAR:SEL "{sel}"'); v.write('INIT:CONT '+cont)
+                v.write('INIT:CONT '+cont)
                 v.check('restore')
             finally:
                 cal.release()
@@ -195,11 +313,12 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('action', choices=['info','calibrate'])
     ap.add_argument('--host', required=True)
+    ap.add_argument('--channel', type=int, default=1)
     ap.add_argument('--librecal')
     args = ap.parse_args()
     if args.action == 'calibrate' and not args.librecal:
         ap.error('calibrate requires --librecal COMx')
-    device = AV3656B(args.host)
+    device = AV3656B(args.host, channel=args.channel)
     try:
         if args.action == 'info':
             print('points, start Hz, stop Hz, IFBW Hz:', device.inspect())

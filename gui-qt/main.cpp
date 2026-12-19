@@ -73,6 +73,12 @@ int main(int argc, char *argv[])
         field->setValue(port);
     }
 
+    const int target = args.indexOf("--channel");
+    if (target >= 0) {
+        const int channel = args.value(target + 1).toInt();
+        if (channel < 1 || channel > 64 || !headless) return 2;
+        w.setTargetChannel(channel);
+    }
     if (args.contains("--dump-plan")) {
         // Diagnostic: read the instrument, print the detected calibration plan and exit. Useful to
         // check what a multi-channel instrument will be asked to calibrate.
@@ -90,7 +96,7 @@ int main(int argc, char *argv[])
         attachParentConsole();
         QTextStream out(stdout);
         out << text << "\n";
-        return 0;
+        return w.hasPlan() ? 0 : 1;
     }
 
     if (args.contains("--run-plan")) {

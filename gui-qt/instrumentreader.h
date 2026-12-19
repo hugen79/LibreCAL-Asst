@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <QMetaType>
 
@@ -16,6 +17,7 @@ struct ChannelJob {
     double startHz;
     double stopHz;
     int level;           // 3 = reflection+transmission, 2 = full SOLT, 1 = single port, 0 = thru
+    QStringList missing; // AV3656B measurements to supply temporarily for this job
 };
 
 struct InstrumentReadConfig {

@@ -11,45 +11,105 @@
 #include <cmath>
 #include <climits>
 
-// The AV3656B accepts a subset of ENA commands but has different measurement
-// names and data access. Never probe it with ENA/SNA trace queries.
-static void readAv3656B(Scpi &scpi, InstrumentReadResult &result)
+static bool avMissingChannel(QString text)
 {
-    QString catalog = scpi.query("CALC:PAR:CAT?"); // unindexed commands address CH1
-    catalog.remove('"');
-    catalog.remove('\'');
-    const QStringList fields = catalog.split(',');
-    QStringList missing = QStringList() << "S11" << "S21" << "S12" << "S22";
-    for (int i = 0; i + 1 < fields.size(); i += 2) {
-        if (!fields[i].trimmed().isEmpty())
-            missing.removeAll(fields[i + 1].trimmed().toUpper());
-    }
-    if (!missing.isEmpty()) {
-        result.error = QString("AV3656B CH1: create and display the missing traces: %1. "
-                               "All four S-parameters are required for SOLT2.").arg(missing.join(", "));
-        return;
-    }
+    text = text.trimmed().toLower();
+    if (text.endsWith('.') || text.endsWith(QChar(0x3002))) text.chop(1);
+    return text == "channel not found" || text == QString::fromUtf8("没有发现通道")
+        || text == QString::fromUtf8("没有找到通道") || text == QString::fromUtf8("通道不存在")
+        || text == QString::fromUtf8("未找到通道") || text == QString::fromUtf8("找不到通道");
+}
 
-    ChannelJob job;
-    job.channel = 1;
-    job.ports << 1 << 2;
-    job.level = 2;
-    job.stepBase = 0;
-    job.points = scpi.query("SENS:SWE:POIN?").toInt();
-    const double bw = scpi.query("SENS:BAND:RES?").toDouble();
-    job.startHz = scpi.query("SENS:FREQ:STAR?").toDouble();
-    job.stopHz = scpi.query("SENS:FREQ:STOP?").toDouble();
-    if (job.points < 2 || !std::isfinite(bw) || bw < 1 || bw > INT_MAX
-            || !std::isfinite(job.startHz) || !std::isfinite(job.stopHz)
-            || job.startHz < 100000.0 || job.startHz >= job.stopHz || job.stopHz > 8.5e9) {
-        result.error = "AV3656B CH1: check point count, IFBW and frequency range (100 kHz to 8.5 GHz).";
-        return;
+static QList<int> avIds(QString text, int upper)
+{
+    QList<int> ids;
+    text.remove('"');
+    text.remove('\'');
+    if (text.trimmed().isEmpty()) return ids; // an empty window is legal
+    for (const QString &field : text.split(',')) {
+        const int id = field.trimmed().toInt();
+        if (id < 1 || id > upper || ids.contains(id))
+            throw QString("Invalid AV3656B display catalogue: %1").arg(text.left(120));
+        ids << id;
     }
-    job.ifbw = qRound(bw);
-    result.portCount = 2;
-    result.plan << job;
-    result.av3656 = true;
-    result.ok = true;
+    return ids;
+}
+
+// SERV:CHAN:COUN? reports capacity, not occupancy. Window numbers are NOT channel numbers.
+// Probe sparse channel IDs until the catalogues account for the displayed traces.
+static void readAv3656B(Scpi &scpi, InstrumentReadResult &result, const QString &transportError)
+{
+    auto checkedQuery = [&](const QString &cmd, bool probe) -> QString {
+        const QString reply = scpi.query(cmd).trimmed();
+        if (!transportError.isEmpty()) throw transportError;
+        // A nonexistent channel returns an error as data AND queues it. Only consume that
+        // specific pair as an expected miss. Never clear unrelated instrument errors.
+        const QString error = scpi.query("SYST:ERR?").trimmed();
+        if (!transportError.isEmpty()) throw transportError;
+        if (probe && avMissingChannel(reply) && avMissingChannel(error)) return QString();
+        if (error.compare("No Errors", Qt::CaseInsensitive) && error.compare("No error", Qt::CaseInsensitive)
+                && error != QString::fromUtf8("没有错误") && error != QString::fromUtf8("无错误")
+                && error != "0" && !error.startsWith("0,") && !error.startsWith("+0,"))
+            throw cmd + ": " + (error.isEmpty() ? QString("empty SYST:ERR? reply") : error);
+        // An initialized channel can retain calibration but no measurements.
+        // Its catalogue is a bare LF with a clean queue (unlike a missing channel).
+        if (probe && reply.isEmpty()) return QString();
+        return reply;
+    };
+    auto query = [&](const QString &cmd) { return checkedQuery(cmd, false); };
+    try {
+        int traces = 0;
+        for (int w : avIds(query("DISP:CAT?"), 32))
+            traces += avIds(query(QString("DISP:WIND%1:CAT?").arg(w)), 8).size();
+        if (!traces) throw QString("AV3656B: display at least one S-parameter trace");
+        const int capacity = query("SERV:CHAN:COUN?").toInt();
+        if (capacity < 1 || capacity > 64) throw QString("AV3656B: invalid channel capacity");
+        int seen = 0;
+        for (int ch = 1; ch <= capacity && seen < traces; ++ch) {
+            QString catalog = checkedQuery(QString("CALC%1:PAR:CAT?").arg(ch), true);
+            if (catalog.isNull()) continue;
+            catalog.remove('"');
+            catalog.remove('\'');
+            const QStringList fields = catalog.split(',');
+            if (fields.size() % 2) throw QString("AV3656B CH%1: malformed measurement catalogue").arg(ch);
+            ChannelJob job;
+            job.missing << "S11" << "S21" << "S12" << "S22";
+            QSet<QString> names;
+            for (int i = 0; i < fields.size(); i += 2) {
+                const QString name = fields[i].trimmed(), param = fields[i+1].trimmed().toUpper();
+                if (name.isEmpty() || names.contains(name) || param.isEmpty())
+                    throw QString("AV3656B CH%1: invalid measurement name or parameter").arg(ch);
+                names.insert(name);
+                job.missing.removeAll(param);
+            }
+            seen += names.size(); // duplicate S-parameters are distinct traces
+            if (job.missing.size() == 4) continue; // no S-parameter on this channel
+            job.channel = ch;
+            job.ports << 1 << 2;
+            job.level = 2;
+            job.stepBase = 7 * result.plan.size();
+            const QString prefix = QString("SENS%1:").arg(ch);
+            job.points = query(prefix + "SWE:POIN?").toInt();
+            const double bw = query(prefix + "BAND:RES?").toDouble();
+            job.startHz = query(prefix + "FREQ:STAR?").toDouble();
+            job.stopHz = query(prefix + "FREQ:STOP?").toDouble();
+            if (job.points < 2 || job.points > (INT_MAX-1)/2 || !std::isfinite(bw) || bw < 1 || bw > INT_MAX
+                    || !std::isfinite(job.startHz) || !std::isfinite(job.stopHz)
+                    || job.startHz < 100000.0 || job.startHz >= job.stopHz || job.stopHz > 8.5e9)
+                throw QString("AV3656B CH%1: check point count, IFBW and frequency range (100 kHz to 8.5 GHz).").arg(ch);
+            job.ifbw = qRound(bw);
+            result.plan << job;
+        }
+        if (seen != traces) throw QString("AV3656B: display and measurement counts disagree (%1 vs %2). "
+                                         "Check hidden measurements and read again.").arg(traces).arg(seen);
+        if (result.plan.isEmpty()) throw QString("AV3656B: no S-parameter channels found");
+        result.portCount = 2;
+        result.av3656 = true;
+        result.ok = true;
+    } catch (const QString &error) {
+        result.plan.clear();
+        result.error = error;
+    }
 }
 
 // A SNA answers :SENS<n>:SWE:POIN? only for channels that exist, which is the reliable way to find
@@ -125,9 +185,9 @@ InstrumentReadResult InstrumentReader::read(const InstrumentReadConfig &cfg)
             || result.model.startsWith("AV", Qt::CaseInsensitive)) {
         if (!avSocket || !Scpi::isAv3656B(idn)) {
             result.error = "Experimental support requires CETC41 AV3656B firmware 1.3.0, "
-                           "socket port 1024, CH1 only. Check the address and port.";
+                           "socket port 1024. Check the address and port.";
         } else {
-            readAv3656B(scpi, result);
+            readAv3656B(scpi, result, lastError);
         }
         return result;
     }

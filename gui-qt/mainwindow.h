@@ -21,6 +21,8 @@ public:
     explicit MainWindow(QWidget *parent = 0);
     ~MainWindow();
     void setHost(const QString &host);   // pre-fill the instrument address (--host)
+    void setTargetChannel(int channel) { targetChannel = channel; } // 0 = all, before reading
+    bool hasPlan() const { return vnaReady && !plan.isEmpty(); }
     QString planText() const;            // the detected calibration plan (--dump-plan)
     void setAutoConfirm(bool on);        // skip the dialogs (--run-plan, automated runs)
     static void setHeadless(bool on);    // suppress the startup auto-read (diagnostic modes)
@@ -66,6 +68,8 @@ private:
     bool discardRead = false;
     bool lastRunOk = false;
     bool closePending = false;
+    bool stopRequested = false;
+    int targetChannel = 0;
     bool calReady;
     bool tempStable;
     QVector<ChannelJob> plan;

@@ -1,11 +1,25 @@
 import unittest
 from unittest.mock import Mock
 
-from librecal_asst.av3656b import AV3656B, AvError, KEYS, banks, compare, parse_coef
+from librecal_asst.av3656b import AV3656B, AvError, KEYS, banks, compare, parse_coef, addressed, _Channel
 from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_channel_scope(self):
+        for cmd, expected in [('INIT:IMM','INIT3:IMM'), ('INIT:CONT OFF','INIT:CONT OFF'),
+                              ('CALC:DATA? SCORR12','CALC3:DATA? SCORR12'),
+                              ('SENS:CORR:COEF:SAVE','SENS3:CORR:COEF:SAVE'),
+                              ('CALC1:PAR:SEL?', 'CALC1:PAR:SEL?'), ('*OPC?', '*OPC?')]:
+            self.assertEqual(addressed(cmd, 3), expected)
+
+    def test_avoid_redundant_off(self):
+        link = _Channel.__new__(_Channel)
+        link.query = Mock(return_value='0')
+        link.write = Mock()
+        link.set_correction(False)
+        link.write.assert_not_called()
+
     def test_count_prefix(self):
         for reply in ('2,1,2,3,4', '1,2,3,4'):
             self.assertEqual(parse_coef(reply, 2), [1+2j, 3+4j])

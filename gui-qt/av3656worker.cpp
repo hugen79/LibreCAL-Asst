@@ -1,10 +1,12 @@
-// CETC41 AV3656B 1.3.0, CH1. This firmware needs both coefficient interfaces.
+// CETC41 AV3656B 1.3.0, one configured channel per worker.
 // See docs/av3656b.md. Never use the ENA read, trigger or coefficient paths here.
 #include "calworker.h"
 #include "scpi.h"
 #include "serialcal.h"
 #include "solver.h"
 #include <QMap>
+#include <QSet>
+#include <QUuid>
 #include <QThread>
 #include <algorithm>
 #include <cmath>
@@ -55,11 +57,15 @@ class AvSession {
     const std::atomic<bool> &stop;
     Scpi vna;
     SerialCal cal;
-    QString selected, serialError;
+    QString selected, serialError, activeName, originalName;
+    int active = 0, window = 0;
+    QSet<int> originalWindows;
+    QMap<QString, QString> original, added;
+    QMap<int, QString> traces;
     QStringList portStates;
     QMap<QString, QStringList> names;
     bool continuous = false, correction = false, restoreVna = false, restoreCal = false;
-    bool writing = false;
+    bool writing = false, touchedTarget = false;
     int step = -1;
     std::vector<double> axis;
     Trace osl[2][3], thru[4], terms[12];
@@ -83,13 +89,17 @@ class AvSession {
         return answer;
     }
 
+    bool clean(const QString &e) const
+    {
+        const QString lower = e.toLower();
+        return lower == "no errors" || lower == "no error" || e == QString::fromUtf8("没有错误") ||
+               e == QString::fromUtf8("无错误") || e == "0" || e.startsWith("0,") || e.startsWith("+0,");
+    }
+
     void check(const QString &where)
     {
         const QString e = query("SYST:ERR?");
-        const QString lower = e.toLower();
-        require(lower == "no errors" || lower == "no error" || e == QString::fromUtf8("没有错误") ||
-                e == QString::fromUtf8("无错误") || e == "0" || e.startsWith("0,") || e.startsWith("+0,"),
-                where + ": " + e);
+        require(clean(e), where + ": " + e);
     }
 
     void write(const QString &cmd, int pause = 0)
@@ -99,16 +109,48 @@ class AvSession {
         check(cmd.left(48));
     }
 
-    void select(const QString &name)
+    QString calc(int channel = 0) const { return QString("CALC%1:").arg(channel ? channel : cfg.channel); }
+    QString sens() const { return QString("SENS%1:").arg(cfg.channel); }
+
+    static bool safeName(const QString &name)
     {
-        write("CALC:PAR:SEL \"" + name + "\"", 50);
-        require(query("CALC:PAR:SEL?") == name, "cannot select measurement " + name);
+        if (name.isEmpty()) return false;
+        for (QChar c : name)
+            if (c.unicode() < 32 || c.unicode() > 126 || c == '"' || c == ';') return false;
+        return true;
+    }
+
+    static bool noSelection(QString s)
+    {
+        s = s.trimmed().toLower();
+        if (s.endsWith('.') || s.endsWith(QChar(0x3002))) s.chop(1);
+        return s == "no selected measurment" || s == "no selected measurement" ||
+            (s.contains(QString::fromUtf8("测量")) && s.contains(QString::fromUtf8("选")) &&
+             (s.contains(QString::fromUtf8("没有")) || s.contains(QString::fromUtf8("未选"))));
+    }
+
+    QString selection(int ch)
+    {
+        const QString name = query(calc(ch) + "PAR:SEL?");
+        const QString err = query("SYST:ERR?");
+        if (ch != active && noSelection(name) && noSelection(err)) return QString();
+        require(clean(err) && safeName(name) && !noSelection(name), "cannot save measurement selection: " + err);
+        return name;
+    }
+
+    void select(const QString &name, int channel = 0)
+    {
+        require(safeName(name), "invalid measurement name");
+        write(calc(channel) + "PAR:SEL \"" + name + "\"", 50);
+        require(query(calc(channel) + "PAR:SEL?") == name, "cannot select measurement " + name);
     }
 
     void correct(bool on)
     {
-        write(on ? "SENS:CORR:STAT ON" : "SENS:CORR:STAT OFF", 200);
-        require(flag(query("SENS:CORR:STAT?")) == on, "correction switch did not change");
+        // Firmware 1.3.0 can reject a redundant OFF on a fresh channel.
+        if (flag(query(sens() + "CORR:STAT?")) == on) return;
+        write(sens() + (on ? "CORR:STAT ON" : "CORR:STAT OFF"), 200);
+        require(flag(query(sens() + "CORR:STAT?")) == on, "correction switch did not change");
     }
 
     Trace parse(const QString &cmd, bool countPrefix = false)
@@ -129,7 +171,7 @@ class AvSession {
         // One completed sweep can still contain stale reverse data after switching a standard.
         for (int i = 0; i < 3; ++i) {
             checkpoint();
-            require(vna.write("INIT:IMM") && query("*OPC?").toInt() == 1, "sweep did not complete");
+            require(vna.write(QString("INIT%1:IMM").arg(cfg.channel)) && query("*OPC?").toInt() == 1, "sweep did not complete");
             waitMs(400);
             check("INIT:IMM");
         }
@@ -139,16 +181,16 @@ class AvSession {
     {
         checkpoint();
         select(name);
-        require(flag(query("SENS:CORR:STAT?")) == corrected, "wrong correction state on " + name);
-        return parse("CALC:DATA? SDATA");
+        require(flag(query(sens() + "CORR:STAT?")) == corrected, "wrong correction state on " + name);
+        return parse(calc() + "DATA? SDATA");
     }
 
     void sweep()
     {
-        require(number(query("SENS:SWE:POIN?")) == cfg.points && cfg.points >= 2 &&
-                number(query("SENS:BAND:RES?")) == cfg.ifbw && cfg.ifbw > 0,
+        require(number(query(sens() + "SWE:POIN?")) == cfg.points && cfg.points >= 2 &&
+                number(query(sens() + "BAND:RES?")) == cfg.ifbw && cfg.ifbw > 0,
                 "sweep changed; read settings again");
-        const QStringList fields = query("SENS:FREQ:DATA?").split(',');
+        const QStringList fields = query(sens() + "FREQ:DATA?").split(',');
         require(fields.size() == cfg.points, "invalid frequency axis");
         std::vector<double> grid;
         for (const QString &s : fields) {
@@ -162,33 +204,135 @@ class AvSession {
         check("sweep settings");
     }
 
+    QMap<QString, QString> catalogue()
+    {
+        const QStringList cat = query(calc() + "PAR:CAT?").split(',');
+        check("measurement catalogue");
+        require(cat.size() % 2 == 0, "invalid measurement catalogue");
+        QMap<QString, QString> result;
+        for (int i = 0; i < cat.size(); i += 2) {
+            const QString name = cat[i].trimmed();
+            const QString sp = cat[i+1].trimmed().toUpper();
+            require(safeName(name) && !result.contains(name) && !sp.isEmpty(), "invalid measurement entry");
+            result.insert(name, sp);
+        }
+        return result;
+    }
+
+    QString win(int w) const { return QString("DISP:WIND%1:").arg(w); }
+
+    QSet<int> ids(int w = 0)
+    {
+        const QString cmd = w ? win(w) + "CAT?" : QString("DISP:CAT?");
+        // A valid empty window replies with just LF. The GBK decoder may return
+        // a null QString for zero bytes, so distinguish timeouts via Scpi::error.
+        bool transportError = false;
+        const auto connection = QObject::connect(&vna, &Scpi::error, [&transportError](const QString &) {
+            transportError = true;
+        });
+        const QString text = vna.query(cmd);
+        QObject::disconnect(connection);
+        require(!transportError, "cannot read " + cmd);
+        check(cmd);
+        QSet<int> result;
+        if (w && text.isEmpty()) return result;
+        for (const QString &s : text.split(',')) {
+            const int id = s.trimmed().toInt();
+            require(id >= 1 && id <= (w ? 8 : 32) && !result.contains(id), "invalid " + cmd + " reply: " + text);
+            result.insert(id);
+        }
+        return result;
+    }
+
+    void completeTraces()
+    {
+        QStringList missing;
+        for (const char *sp : params) if (!names.contains(sp)) missing << sp;
+        // Selecting a temporary trace and deleting it restores an initially unselected channel.
+        if (missing.isEmpty() && selected.isEmpty()) missing << "S11";
+        if (missing.isEmpty()) return;
+        originalWindows = ids();
+        int freeId = 1;
+        while (freeId <= 32 && originalWindows.contains(freeId)) ++freeId;
+        require(freeId <= 32 && !flag(query(win(freeId) + "STAT?")), "no free display window");
+        check("free display window");
+        checkpoint();
+        write(win(freeId) + "STAT ON", 250);
+        window = freeId;
+        QSet<int> expected = originalWindows;
+        expected.insert(window);
+        require(ids() == expected && ids(window).isEmpty(),
+                "new display window was not empty");
+        const QString prefix = "ASST" + QUuid::createUuid().toString().mid(1, 8).toUpper();
+        emit worker.log(QString("CH%1: temporary window %2 for %3").arg(cfg.channel).arg(window).arg(missing.join(",")));
+        for (const QString &sp : missing) {
+            checkpoint();
+            const QString name = prefix + sp;
+            const int index = traces.size()+1;
+            require(!original.contains(name) && !ids(window).contains(index), "temporary trace collision");
+            write(calc() + "PAR:DEF '" + name + "'," + sp, 250);
+            added.insert(name, sp);
+            require(catalogue().value(name) == sp, "cannot verify temporary measurement " + name);
+            write(win(window) + QString("TRAC%1:FEED '").arg(index) + name + "'", 250);
+            traces.insert(index, name);
+            require(ids(window).contains(index), "cannot verify temporary trace " + name);
+            names[sp] << name;
+        }
+    }
+
+    // Only delete slots we created in a previously absent window. Never use DEL:ALL.
+    void removeTemporary(QString &failure)
+    {
+        if (!window) return;
+        const QList<QString> owned = added.keys();
+        QStringList order;
+        for (const QString &name : owned) if (!traces.values().contains(name)) order << name;
+        for (int i = traces.size(); i > 0; --i) order << traces.value(i);
+        for (const QString &name : order) {
+            try {
+                const int idx = traces.key(name, 0);
+                const QMap<QString, QString> current = catalogue();
+                require(current.value(name) == added.value(name), "measurement ownership changed: " + name);
+                if (idx) {
+                    require(ids().contains(window) && ids(window).contains(idx), "trace ownership changed: " + name);
+                    if (selected.isEmpty() && name == order.last()) select(name);
+                    write(win(window) + QString("TRAC%1:DEL").arg(idx), 250);
+                    require(!ids(window).contains(idx), "trace still present: " + name);
+                }
+                if (catalogue().value(name) == added.value(name)) write(calc() + "PAR:DEL '" + name + "'", 250);
+            } catch (const QString &e) { failure += " Temporary trace cleanup: " + e; }
+        }
+        try {
+            if (ids().contains(window)) {
+                require(ids(window).isEmpty(), "refusing to close non-empty window");
+                write(win(window) + "STAT OFF", 250);
+            }
+            require(ids() == originalWindows && catalogue() == original, "catalogues differ after cleanup");
+        } catch (const QString &e) { failure += " Window cleanup: " + e; }
+    }
+
     void prepare()
     {
-        require(cfg.port == 1024 && cfg.channel == 1 && cfg.ports == "1,2" && cfg.coefficientSet == "FACTORY",
-                "AV3656B requires socket 1024, CH1, ports 1,2 and FACTORY");
+        require(cfg.port == 1024 && cfg.channel >= 1 && cfg.channel <= 64 && cfg.ports == "1,2" && cfg.coefficientSet == "FACTORY",
+                "AV3656B requires socket 1024, CH1..64, ports 1,2 and FACTORY");
         require(vna.connectSocket(cfg.host, cfg.port, 60000), "cannot open AV3656B socket");
         const QString idn = query("*IDN?");
         require(Scpi::isAv3656B(idn), "expected CETC41 AV3656B firmware 1.3.0, got " + idn);
-        emit worker.log("AV3656B CH1 via TCP 1024: " + idn);
+        emit worker.log(QString("AV3656B CH%1 via TCP 1024: ").arg(cfg.channel) + idn);
         check("pre-existing instrument error");
         sweep();
-        selected = query("CALC:PAR:SEL?");
+        active = query("SERV:CHAN:ACT?").toInt();
+        require(active >= 1 && active <= 64, "invalid active channel");
+        activeName = selection(active);
+        original = catalogue();
+        selected = active == cfg.channel ? activeName : selection(cfg.channel);
+        require(selected.isEmpty() || original.contains(selected), "original trace not found");
+        for (auto it = original.constBegin(); it != original.constEnd(); ++it)
+            names[it.value()] << it.key();
+        originalName = selected.isEmpty() ? original.constBegin().key() : selected;
         continuous = flag(query("INIT:CONT?"));
-        correction = flag(query("SENS:CORR:STAT?"));
+        correction = flag(query(sens() + "CORR:STAT?"));
         require(query("TRIG:SOUR?").toUpper().startsWith("IMM"), "set trigger source to Immediate");
-        const QStringList cat = query("CALC:PAR:CAT?").split(',');
-        require(cat.size() % 2 == 0, "invalid measurement catalogue");
-        bool found = false;
-        for (int i = 0; i < cat.size(); i += 2) {
-            const QString name = cat[i].trimmed();
-            require(!name.isEmpty() && !name.contains('"') && !name.contains(';') && !name.contains('\r'),
-                    "invalid measurement name");
-            names[cat[i+1].trimmed().toUpper()] << name;
-            if (name == selected) found = true;
-        }
-        require(found, "cannot identify the original measurement");
-        for (const char *sp : params)
-            require(names.contains(sp), QString("display %1 on CH1 before calibration").arg(sp));
         check("measurement catalogue");
         checkpoint();
         require(cal.open(cfg.serialPort) && cal.identify().startsWith("LibreCAL,"), "cannot identify LibreCAL");
@@ -200,7 +344,15 @@ class AvSession {
                     "cannot save LibreCAL port states");
         restoreVna = true;
         write("INIT:CONT OFF");
-        correct(false);
+        completeTraces();
+        touchedTarget = true;
+        select(originalName);
+        // Deliberately probe OFF even when already off, before any upload. Fresh channels
+        // can accept both coefficient banks but reject OFF and silently ignore ON.
+        require(vna.write(sens() + "CORR:STAT OFF"), "cannot check correction readiness");
+        waitMs(200);
+        check("CH not ready for external SOLT2; no coefficients written. Back up all channels before native calibration");
+        require(!flag(query(sens() + "CORR:STAT?")), "cannot disable correction");
         refresh();
         // DEF alone can leave a named measurement without a trace. SDATA must work before any upload.
         for (const char *sp : params)
@@ -297,7 +449,7 @@ class AvSession {
     void readback(bool modern, int i, const Trace &expected)
     {
         checkpoint();
-        const QString cmd = modern ? QString("SENS1:CORR:COEF? ") + keys[i] : QString("CALC:DATA? SCORR%1").arg(i+1);
+        const QString cmd = modern ? sens() + "CORR:COEF? " + keys[i] : calc() + QString("DATA? SCORR%1").arg(i+1);
         const Trace actual = parse(cmd, modern);
         for (size_t j = 0; j < axis.size(); ++j)
             require(std::abs(actual[j] - expected[j]) <= 1e-6,
@@ -312,13 +464,13 @@ class AvSession {
         correct(false);
         select(names["S11"].last());
         writing = true;
-        write("SENS1:CORR:COEF:METH:SOLT2 1,2");
+        write(sens() + "CORR:COEF:METH:SOLT2 1,2");
         // This location controls reverse tracking. Do not mutate the actual ES22 in SCORR8.
         for (int i = 0; i < 12; ++i) {
             checkpoint();
-            write(QString("SENS1:CORR:COEF ") + keys[i] + ',' + payload(terms[i == es22 ? et12 : i]), 90);
+            write(sens() + "CORR:COEF " + keys[i] + ',' + payload(terms[i == es22 ? et12 : i]), 90);
         }
-        write("SENS1:CORR:COEF:SAVE", 600);
+        write(sens() + "CORR:COEF:SAVE", 600);
         require(query("*OPC?").toInt() == 1, "COEF:SAVE incomplete");
         check("COEF:SAVE");
         for (int i = 0; i < 12; ++i) readback(true, i, terms[i == es22 ? et12 : i]);
@@ -326,13 +478,13 @@ class AvSession {
         select(names["S11"].last());
         for (int i = 0; i < 12; ++i) {
             checkpoint();
-            write(QString("CALC:DATA SCORR%1,").arg(i+1) + payload(terms[i]), 100);
+            write(calc() + QString("DATA SCORR%1,").arg(i+1) + payload(terms[i]), 100);
         }
         for (int i = 0; i < 12; ++i) readback(false, i, terms[i]);
         for (const char *sp : params) {
             checkpoint();
             select(names[sp].last());
-            write("SENS:CORR:COLL:APPLy", 100);
+            write(sens() + "CORR:COLL:APPLy", 100);
         }
         correct(true);
         // The two views partially alias each other. Only this additional modern slot must survive.
@@ -399,10 +551,22 @@ public:
         if (restoreVna) {
             // Attempt each restoration even after a preceding operation failed. A partial upload
             // cannot be rolled back by re-enabling correction; never enable it on failure.
-            try { select(selected); }
-            catch (const QString &e) { failure += " Selection restore failed: " + e; }
-            try { correct(writing ? failure.isEmpty() : correction); }
-            catch (const QString &e) { failure += " Correction restore failed: " + e; }
+            if (touchedTarget) {
+                try { select(originalName); }
+                catch (const QString &e) { failure += " Selection restore failed: " + e; }
+                try { correct(writing ? failure.isEmpty() : correction); }
+                catch (const QString &e) { failure += " Correction restore failed: " + e; }
+            }
+            removeTemporary(failure);
+            try {
+                if (!selected.isEmpty()) select(selected);
+                select(activeName, active);
+                require(query("SERV:CHAN:ACT?").toInt() == active, "active channel changed");
+                require(selection(cfg.channel) == selected, "target selection changed");
+                require(flag(query(sens() + "CORR:STAT?")) == (writing ? failure.isEmpty() : correction),
+                        "correction switch changed after trace cleanup");
+                check("channel restore");
+            } catch (const QString &e) { failure += " Channel restore failed: " + e; }
             try {
                 write(continuous ? "INIT:CONT ON" : "INIT:CONT OFF");
                 require(flag(query("INIT:CONT?")) == continuous, "INIT:CONT mismatch");
