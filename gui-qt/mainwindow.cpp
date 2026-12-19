@@ -145,6 +145,7 @@ QString MainWindow::planText() const
                .arg(plan[i].level).arg(plan[i].points).arg(plan[i].ifbw);
         if (av3656) out.last() += QString(" temporary=%1").arg(
             plan[i].missing.isEmpty() ? QString("none") : plan[i].missing.join(","));
+        if (av3656 && plan[i].needsInit) out.last() += " init=seed";
     }
     return out.join("\n");
 }
@@ -238,8 +239,11 @@ void MainWindow::pollLibreCal()
 
 static QString temporaryMeasurements(const ChannelJob &job)
 {
-    return job.missing.isEmpty() ? QString()
-        : T(" · 临时补齐 %1", " · temporary traces: %1").arg(job.missing.join(", "));
+    QString note;
+    if (job.needsInit) note += T(" · 自动初始化", " · auto-init");
+    if (!job.missing.isEmpty())
+        note += T(" · 临时补齐 %1", " · temporary traces: %1").arg(job.missing.join(", "));
+    return note;
 }
 
 QString MainWindow::planSummary() const
@@ -423,6 +427,11 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
                                   "Experimental: AV3656B 1.3.0 · TCP/1024 · %1 channel(s)").arg(plan.size()));
         onLog(T("AV3656B：将覆盖所列通道的校准系数，临时补齐缺失的 S 参数迹线，强制校验。",
                 "AV3656B: overwrites calibration on listed channels, temporarily adds missing S-parameters and always verifies."));
+        bool anyInit = false;
+        foreach (const ChannelJob &job, plan) anyInit = anyInit || job.needsInit;
+        if (anyInit)
+            onLog(T("AV3656B：未初始化通道将先在仪器内备份原状态，再载入 LibreCAL 初始化种子并重新校准。",
+                    "AV3656B: an uninitialized channel will back up the instrument state, load a LibreCAL initialization seed, then calibrate and verify."));
     }
 
     onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",
@@ -570,9 +579,11 @@ void MainWindow::startCalibration()
         return;
     }
     if (av3656 && !autoConfirm) {
-        const QString msg = T("AV3656B 1.3.0（实验性）：将依次覆盖以下通道的校准系数，无法自动回滚：\n\n%1\n\n"
+        const QString msg = T("AV3656B 1.3.0（实验性）：将依次覆盖以下通道的校准系数：\n\n%1\n\n"
+                              "已初始化通道不自动回滚；自动初始化失败时会尝试恢复初始化前备份。\n"
                               "请先备份，使用立即触发。程序将临时补齐缺失迹线并强制校验。是否继续？",
-                              "AV3656B 1.3.0 (experimental): calibration will be overwritten in this order, without automatic rollback:\n\n%1\n\n"
+                              "AV3656B 1.3.0 (experimental): calibration will be overwritten in this order:\n\n%1\n\n"
+                              "An already initialized channel is not rolled back automatically; a failed auto-init attempts to restore its pre-init backup.\n"
                               "Back up first and use immediate triggering. Missing traces are added temporarily; verification is mandatory. Continue?").arg(planSummary());
         if (QMessageBox::warning(this, "AV3656B", msg, QMessageBox::Ok | QMessageBox::Cancel,
                                  QMessageBox::Cancel) != QMessageBox::Ok) return;

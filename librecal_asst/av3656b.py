@@ -79,6 +79,23 @@ def software_correct(terms, data):
     return {sp: validate(result[sp.lower()], n, sp) for sp in PARAMS}
 
 
+_LAYOUT_S11 = {('CH1_WIN1_LINE1_PARAM1', 'S11')}
+_LAYOUT_4 = {
+    ('CH1_WIN1_LINE1_PARAM1', 'S11'),
+    ('CH1_WIN1_LINE2_PARAM2', 'S21'),
+    ('CH1_WIN1_LINE3_PARAM3', 'S12'),
+    ('CH1_WIN1_LINE4_PARAM4', 'S22'),
+}
+
+
+def _missing_channel(text):
+    """Whether a channel catalogue reply reports a nonexistent channel."""
+    s = (text or '').strip().strip('"\'').rstrip('.。').strip().casefold()
+    if s == 'channel not found':
+        return True
+    return '通道' in s and any(word in s for word in ('没有', '未', '找不到', '不存在'))
+
+
 class _Channel(AV3629A):
     def __init__(self, host, port, channel):
         if not 1 <= channel <= 64:
@@ -209,6 +226,167 @@ class AV3656B:
             raise AvError('invalid sweep settings')
         v.check('read settings')
         return len(self.freq), self.freq[0], self.freq[-1], self.bw
+
+    def _memory_files(self):
+        text = self.link.query('MMEM:CAT?', timeout=30)
+        self.link.check('memory catalogue')
+        fields = [x.strip().strip('"\'') for x in text.split(',')]
+        if len(fields) < 2 or (len(fields) - 2) % 2:
+            raise AvError('invalid memory catalogue')
+        return {fields[i].casefold(): fields[i + 1] for i in range(2, len(fields), 2)}
+
+    def _only_ch1(self):
+        v = self.link
+        if int(v.query('SERV:CHAN:ACT?')) != 1:
+            raise AvError('auto-init requires CH1 to be the active channel')
+        for ch in range(2, 65):
+            reply = v.query(f'CALC{ch}:PAR:CAT?', timeout=4)
+            err = v.error()
+            if _missing_channel(reply) and _missing_channel(err):
+                continue
+            raise AvError(f'auto-init requires a single-channel state; CH{ch} exists')
+        v.check('channel scan')
+        if v.query('DISP:CAT?').strip() != '1':
+            raise AvError('auto-init requires exactly one display window')
+        if v.query('DISP:WIND1:CAT?').strip() not in ('1', '1,2,3,4'):
+            raise AvError('unsupported trace layout for auto-init')
+
+    def _layout(self):
+        fields = [x.strip().strip('"\'') for x in self.link.query('CALC1:PAR:CAT?').split(',')]
+        self.link.check('measurement catalogue')
+        if len(fields) % 2 or any(any(c in x for c in '\r\n;"\'') for x in fields):
+            raise AvError('invalid measurement catalogue')
+        pairs = set(zip(fields[::2], fields[1::2]))
+        traces = set(self.link.query('DISP:WIND1:CAT?').strip().split(','))
+        if pairs == _LAYOUT_S11 and traces == {'1'}:
+            return 1
+        if pairs == _LAYOUT_4 and traces == {'1', '2', '3', '4'}:
+            return 4
+        raise AvError('auto-init supports only S11 alone or the four standard S traces in one window')
+
+    def _snapshot(self):
+        v = self.link
+        if v.channel != 1:
+            raise AvError('auto-init supports CH1 only')
+        method = v.query('SENS1:CORR:COLL:METH?').strip().upper()
+        kind = v.query('SENS1:CORR:COLL:METH:TYPE?').strip().upper()
+        if method != 'NONE' or kind != 'NONE':
+            raise AvError('auto-init only handles an uninitialized NONE/NONE channel')
+        v.check('initial error queue')
+        self._only_ch1()
+        layout = self._layout()
+        meta = {
+            'layout': layout,
+            'points': int(v.query('SENS1:SWE:POIN?')),
+            'ifbw': int(float(v.query('SENS1:BAND:RES?'))),
+            'start': float(v.query('SENS1:FREQ:STAR?')),
+            'stop': float(v.query('SENS1:FREQ:STOP?')),
+            'kit': int(v.query('SENS1:CORR:COLL:CKIT:SEL?')),
+            'selected': v.query('CALC1:PAR:SEL?').strip().strip('"'),
+            'continuous': v.query('INIT:CONT?').strip(),
+            'trigger': v.query('TRIG:SOUR?').strip(),
+            'correction': v.query('SENS1:CORR:STAT?').strip(),
+        }
+        sweep_type = v.query('SENS1:SWE:TYPE?').strip().upper()
+        if not sweep_type.startswith('LIN'):
+            raise AvError('auto-init currently supports linear sweeps only')
+        if meta['points'] < 2 or meta['ifbw'] < 1 or meta['start'] >= meta['stop']:
+            raise AvError('invalid original sweep')
+        if not meta['trigger'].upper().startswith('IMM'):
+            raise AvError('select Immediate trigger before auto-init')
+        if meta['correction'] not in ('0', 'OFF'):
+            raise AvError('turn correction OFF before auto-init')
+        if meta['continuous'] not in ('ON', 'OFF', '1', '0'):
+            raise AvError('invalid continuous-sweep state')
+        names = {name for name, _ in _LAYOUT_S11 | _LAYOUT_4}
+        if meta['selected'] not in names:
+            raise AvError('auto-init requires a selected S-parameter measurement')
+        return meta
+
+    def _restore_after_seed(self, meta):
+        v = self.link
+        layout = self._layout()
+        if layout != meta['layout']:
+            raise AvError('seed trace layout mismatch')
+        if (v.query('SENS1:CORR:COLL:METH?').strip().upper() != 'SPARSOLT' or
+                v.query('SENS1:CORR:COLL:METH:TYPE?').strip().upper() != 'SOLT2'):
+            raise AvError('seed did not create a valid SOLT2 structure')
+        v.write(f"SENS1:CORR:COLL:CKIT:SEL {meta['kit']}")
+        v.write(f"SENS1:FREQ:STAR {meta['start']:.12g}")
+        v.write(f"SENS1:FREQ:STOP {meta['stop']:.12g}")
+        v.write(f"SENS1:SWE:POIN {meta['points']}")
+        v.write(f"SENS1:BAND:RES {meta['ifbw']}")
+        time.sleep(.5)
+        v.check('restore seed settings')
+        v.write('INIT:CONT ' + meta['continuous'])
+        time.sleep(.2)
+        v.check('restore continuous')
+        if (int(v.query('SENS1:SWE:POIN?')) != meta['points'] or
+                int(float(v.query('SENS1:BAND:RES?'))) != meta['ifbw'] or
+                abs(float(v.query('SENS1:FREQ:STAR?')) - meta['start']) > 1 or
+                abs(float(v.query('SENS1:FREQ:STOP?')) - meta['stop']) > 1 or
+                int(v.query('SENS1:CORR:COLL:CKIT:SEL?')) != meta['kit'] or
+                not v.query('TRIG:SOUR?').strip().upper().startswith('IMM')):
+            raise AvError('seed settings could not be restored')
+        if int(v.query('SERV:CHAN:ACT?')) != 1:
+            raise AvError('seed changed the active channel')
+        if v.correction_on():
+            v.set_correction(False)
+            v.check('seed correction off')
+        v.write(f'CALC1:PAR:SEL "{meta["selected"]}"')
+        time.sleep(.2)
+        v.check('restore selection')
+        if v.query('CALC1:PAR:SEL?').strip().strip('"') != meta['selected']:
+            raise AvError('selected measurement was not restored')
+        v.check('seed restored')
+
+    def calibrate_auto(self, cal, log=print, *, seed1='LibreCAL-init.cst',
+                       seed4='LibreCAL-init4.cst'):
+        """Initialize an uncalibrated single-channel state from a verified seed, then measure."""
+        v = self.link
+        method = v.query(f'SENS{v.channel}:CORR:COLL:METH?').strip().upper()
+        kind = v.query(f'SENS{v.channel}:CORR:COLL:METH:TYPE?').strip().upper()
+        v.check('initial readiness')
+        if method == 'SPARSOLT' and kind == 'SOLT2':
+            return self.calibrate(cal, log=log)
+        if v.channel != 1:
+            raise AvError('auto-init supports CH1 only')
+        meta = self._snapshot()
+        seed = seed1 if meta['layout'] == 1 else seed4
+        files = self._memory_files()
+        if seed.casefold() not in files:
+            raise AvError(f'required initialization seed not found on the instrument: {seed}')
+        backup = 'LibreCAL-before-init.cst'
+        v.write(f"MMEM:STOR '{backup}'")
+        time.sleep(1.2)
+        if v.query('*OPC?', timeout=30).strip() not in ('1', '+1'):
+            raise AvError('backup save incomplete')
+        v.check('backup save')
+        if backup.casefold() not in self._memory_files():
+            raise AvError('backup file was not created')
+        log(f'Auto-init: loading {seed}; original state backed up as {backup}')
+        loaded = False
+        try:
+            v.write(f"MMEM:LOAD '{seed}'")
+            time.sleep(2.5)
+            if v.query('*OPC?', timeout=30).strip() not in ('1', '+1'):
+                raise AvError('seed load incomplete')
+            v.check('seed load')
+            loaded = True
+            self._restore_after_seed(meta)
+            return self.calibrate(cal, log=log)
+        except Exception as exc:
+            if loaded:
+                try:
+                    v.write(f"MMEM:LOAD '{backup}'")
+                    time.sleep(2.5)
+                    if v.query('*OPC?', timeout=30).strip() not in ('1', '+1'):
+                        raise AvError('restore incomplete')
+                    v.check('rollback')
+                    log(f'Auto-init failed; restored original state from {backup}')
+                except Exception as rollback:
+                    raise AvError(f'{exc}; rollback failed: {rollback}') from exc
+            raise
 
     def kit_info(self):
         """Read class assignments, not acquisition commands. No serial module required."""
@@ -434,6 +612,8 @@ if __name__ == '__main__':
     ap.add_argument('--host', required=True)
     ap.add_argument('--channel', type=int, default=1)
     ap.add_argument('--librecal')
+    ap.add_argument('--auto-init', action='store_true',
+                    help='load a seed state when the instrument channel is uninitialized')
     args = ap.parse_args()
     if args.action in ('calibrate','software') and not args.librecal:
         ap.error('calibrate requires --librecal COMx')
@@ -462,7 +642,10 @@ if __name__ == '__main__':
                         json.dump(result, output, allow_nan=False)
                     print('software only, mean / max:', result['verification'])
                 else:
-                    print('mean, max:', device.calibrate(module))
+                    if args.auto_init:
+                        print('mean, max:', device.calibrate_auto(module))
+                    else:
+                        print('mean, max:', device.calibrate(module))
             finally:
                 module.close()
     finally:

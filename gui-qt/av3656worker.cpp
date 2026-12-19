@@ -66,6 +66,8 @@ class AvSession {
     QMap<QString, QStringList> names;
     bool continuous = false, correction = false, restoreVna = false, restoreCal = false;
     bool writing = false, touchedTarget = false;
+    bool seedLoaded = false;
+    QString initBackup = "LibreCAL-before-init.cst";
     int step = -1;
     std::vector<double> axis;
     Trace osl[2][3], thru[4], terms[12];
@@ -312,6 +314,131 @@ class AvSession {
         } catch (const QString &e) { failure += " Window cleanup: " + e; }
     }
 
+    static bool missingChannelReply(const QString &text)
+    {
+        QString s = text.trimmed();
+        while (s.endsWith('.') || s.endsWith(QChar(0x3002))) s.chop(1);
+        s.remove('"');
+        s.remove('\'');
+        s = s.trimmed().toLower();
+        if (s == "channel not found") return true;
+        return s.contains(QString::fromUtf8("通道")) &&
+               (s.contains(QString::fromUtf8("没有")) || s.contains(QString::fromUtf8("未")) ||
+                s.contains(QString::fromUtf8("找不到")) || s.contains(QString::fromUtf8("不存在")));
+    }
+
+    bool onlyCh1()
+    {
+        for (int ch = 2; ch <= 64; ++ch) {
+            const QString cmd = QString("CALC%1:PAR:CAT?").arg(ch);
+            const QString reply = vna.query(cmd).trimmed();
+            const QString err = vna.query("SYST:ERR?").trimmed();
+            require(!reply.isEmpty() || !err.isEmpty(), "AV3656B channel scan failed: " + cmd);
+            if (missingChannelReply(reply) && missingChannelReply(err)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    bool memoryHas(const QString &name)
+    {
+        const QString text = query("MMEM:CAT?");
+        check("memory catalogue");
+        const QStringList parts = text.split(',');
+        require(parts.size() >= 2 && (parts.size() - 2) % 2 == 0, "invalid AV3656B memory catalogue");
+        for (int i = 2; i + 1 < parts.size(); i += 2) {
+            QString field = parts[i].trimmed();
+            field.remove('"');
+            field.remove('\'');
+            if (field.compare(name, Qt::CaseInsensitive) == 0) return true;
+        }
+        return false;
+    }
+
+    int supportedSeedLayout()
+    {
+        require(ids() == (QSet<int>() << 1), "auto-init requires exactly one display window");
+        require(onlyCh1(), "auto-init requires only CH1; another measurement channel exists");
+        const QSet<int> traceSet = ids(1);
+        const QMap<QString, QString> cat = catalogue();
+        QMap<QString, QString> one;
+        one.insert("CH1_WIN1_LINE1_PARAM1", "S11");
+        QMap<QString, QString> four = one;
+        four.insert("CH1_WIN1_LINE2_PARAM2", "S21");
+        four.insert("CH1_WIN1_LINE3_PARAM3", "S12");
+        four.insert("CH1_WIN1_LINE4_PARAM4", "S22");
+        if (cat == one && traceSet == (QSet<int>() << 1)) return 1;
+        if (cat == four && traceSet == (QSet<int>() << 1 << 2 << 3 << 4)) return 4;
+        throw QString("AV3656B auto-init supports only the standard S11-only or four-trace layout");
+    }
+
+    void initializeFromSeed()
+    {
+        require(cfg.channel == 1, "auto-init currently supports CH1 only");
+        const int layout = supportedSeedLayout();
+        const QString seed = layout == 1 ? "LibreCAL-init.cst" : "LibreCAL-init4.cst";
+        require(memoryHas(seed), "AV3656B initialization seed missing: " + seed);
+        const QString selectedName = selection(1);
+        require(!selectedName.isEmpty(), "auto-init requires a selected measurement");
+        require((layout == 1 && selectedName == "CH1_WIN1_LINE1_PARAM1") ||
+                (layout == 4 && (selectedName == "CH1_WIN1_LINE1_PARAM1" ||
+                                 selectedName == "CH1_WIN1_LINE2_PARAM2" ||
+                                 selectedName == "CH1_WIN1_LINE3_PARAM3" ||
+                                 selectedName == "CH1_WIN1_LINE4_PARAM4")),
+                "auto-init: unsupported selected measurement");
+        const int kit = query("SENS1:CORR:COLL:CKIT:SEL?").toInt();
+        const int points = query("SENS1:SWE:POIN?").toInt();
+        const int bw = qRound(query("SENS1:BAND:RES?").toDouble());
+        const double start = query("SENS1:FREQ:STAR?").toDouble();
+        const double stop = query("SENS1:FREQ:STOP?").toDouble();
+        const bool cont = flag(query("INIT:CONT?"));
+        const bool corr = flag(query("SENS1:CORR:STAT?"));
+        require(points >= 2 && bw >= 1 && std::isfinite(start) && std::isfinite(stop) && start < stop,
+                "invalid original AV3656B sweep");
+        require(query("SENS1:SWE:TYPE?").toUpper().startsWith("LIN"), "auto-init requires a linear sweep");
+        require(query("TRIG:SOUR?").toUpper().startsWith("IMM"), "auto-init requires Immediate trigger");
+        require(!corr, "turn correction OFF before auto-init");
+        require(vna.write(QString("MMEM:STOR '%1'").arg(initBackup)),
+                "cannot write AV3656B initialization backup");
+        waitMs(1200);
+        require(query("*OPC?").toInt() == 1, "initialization backup did not complete");
+        check("initialization backup");
+        require(memoryHas(initBackup), "initialization backup was not created");
+        emit worker.log(QString("AV3656B: uninitialized CH1; loading %1; backup %2")
+                        .arg(seed, initBackup));
+        seedLoaded = true;
+        require(vna.write(QString("MMEM:LOAD '%1'").arg(seed)), "cannot load AV3656B initialization seed");
+        waitMs(2500);
+        require(query("*OPC?").toInt() == 1, "initialization seed did not complete");
+        check("seed load");
+        require(supportedSeedLayout() == layout, "initialization seed trace layout changed");
+        require(query("SENS1:CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
+                query("SENS1:CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
+                "initialization seed did not create SOLT2 structure");
+        require(query("SERV:CHAN:ACT?").toInt() == 1, "initialization seed changed active channel");
+        write(QString("SENS1:CORR:COLL:CKIT:SEL %1").arg(kit));
+        write(QString("SENS1:FREQ:STAR %1").arg(start, 0, 'g', 12));
+        write(QString("SENS1:FREQ:STOP %1").arg(stop, 0, 'g', 12));
+        write(QString("SENS1:SWE:POIN %1").arg(points));
+        write(QString("SENS1:BAND:RES %1").arg(bw));
+        waitMs(500);
+        check("restore initialization sweep");
+        require(query("SENS1:SWE:POIN?").toInt() == points, "seed point-count restore failed");
+        require(std::abs(query("SENS1:FREQ:STAR?").toDouble() - start) <= 1.0 &&
+                std::abs(query("SENS1:FREQ:STOP?").toDouble() - stop) <= 1.0,
+                "seed frequency restore failed");
+        require(std::abs(query("SENS1:BAND:RES?").toDouble() - bw) < 0.5,
+                "seed IFBW restore failed");
+        require(query("SENS1:CORR:COLL:CKIT:SEL?").toInt() == kit, "seed kit restore failed");
+        write(cont ? "INIT:CONT ON" : "INIT:CONT OFF");
+        correct(false);
+        write(QString("CALC1:PAR:SEL \"%1\"").arg(selectedName));
+        waitMs(200);
+        require(query("CALC1:PAR:SEL?").trimmed().remove('"') == selectedName,
+                "seed selection restore failed");
+        check("seed initialization restore");
+    }
+
     void prepare()
     {
         require(cfg.port == 1024 && cfg.channel >= 1 && cfg.channel <= 64 && cfg.ports == "1,2" && cfg.coefficientSet == "FACTORY",
@@ -322,6 +449,11 @@ class AvSession {
         emit worker.log(QString("AV3656B CH%1 via TCP 1024: ").arg(cfg.channel) + idn);
         check("pre-existing instrument error");
         require(!ids().isEmpty(), "No display window available");
+        const QString initialMethod = query(sens() + "CORR:COLL:METH?").toUpper();
+        const QString initialType = query(sens() + "CORR:COLL:METH:TYPE?").toUpper();
+        if (initialMethod == "NONE" && initialType == "NONE") initializeFromSeed();
+        else if (initialMethod != "SPARSOLT" || initialType != "SOLT2")
+            throw QString("CH not initialized for SOLT2. No coefficients written. Back up all channels first.");
         sweep();
         active = query("SERV:CHAN:ACT?").toInt();
         require(active >= 1 && active <= 64, "invalid active channel");
@@ -545,7 +677,8 @@ public:
     void run()
     {
         QString result, failure;
-        try { result = execute(); }
+        bool completed = false;
+        try { result = execute(); completed = true; }
         catch (const QString &e) { failure = e; }
         catch (const std::exception &e) { failure = QString::fromLocal8Bit(e.what()); }
         if (step >= 0) emit worker.stepDone(step, false);
@@ -582,6 +715,18 @@ public:
             if (writing && !failure.isEmpty()) {
                 try { correct(false); failure += " Calibration overwritten; correction OFF."; }
                 catch (const QString &) { failure += " Check instrument manually: correction state unknown!"; }
+            }
+        }
+        if (!completed && seedLoaded) {
+            try {
+                require(vna.write(QString("MMEM:LOAD '%1'").arg(initBackup)),
+                        "cannot restore original AV3656B state");
+                QThread::msleep(2500);
+                require(query("*OPC?").toInt() == 1, "original-state restore did not complete");
+                check("original-state restore");
+                failure += " Original pre-init state restored from " + initBackup + ".";
+            } catch (const QString &e) {
+                failure += " Original-state rollback failed: " + e;
             }
         }
         vna.close();

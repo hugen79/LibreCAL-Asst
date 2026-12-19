@@ -1,11 +1,57 @@
 import unittest
 from unittest.mock import Mock
 
-from librecal_asst.av3656b import AV3656B, AvError, KEYS, banks, compare, parse_coef, addressed, _Channel
+from librecal_asst.av3656b import AV3656B, AvError, KEYS, banks, compare, parse_coef, addressed, _Channel, _missing_channel
 from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_missing_channel_messages(self):
+        for text in ('Channel not found.', '通道不存在', '没有发现通道', '未找到通道'):
+            self.assertTrue(_missing_channel(text))
+        for text in ('No Errors', '没有错误', '', 'CH1'):
+            self.assertFalse(_missing_channel(text))
+
+    def test_supported_seed_layouts(self):
+        dev = AV3656B.__new__(AV3656B)
+        v = dev.link = Mock()
+        v.channel = 1
+        one = 'CH1_WIN1_LINE1_PARAM1,S11'
+        four = ('CH1_WIN1_LINE1_PARAM1,S11,CH1_WIN1_LINE2_PARAM2,S21,'
+                'CH1_WIN1_LINE3_PARAM3,S12,CH1_WIN1_LINE4_PARAM4,S22')
+        v.query.side_effect = [one, '1']
+        self.assertEqual(dev._layout(), 1)
+        v.query.side_effect = [four, '1,2,3,4']
+        self.assertEqual(dev._layout(), 4)
+        v.query.side_effect = [four, '1,2,3']
+        with self.assertRaises(AvError):
+            dev._layout()
+
+    def test_auto_init_skips_when_solt2_ready(self):
+        dev = AV3656B.__new__(AV3656B)
+        v = dev.link = Mock()
+        v.channel = 1
+        v.query.side_effect = ['SPARSOLT', 'SOLT2']
+        dev.calibrate = Mock(return_value={'ok': True})
+        log = lambda _: None
+        cal = object()
+        self.assertEqual(dev.calibrate_auto(cal, log=log), {'ok': True})
+        dev.calibrate.assert_called_once_with(cal, log=log)
+        v.write.assert_not_called()
+
+    def test_auto_init_requires_seed_before_writing(self):
+        dev = AV3656B.__new__(AV3656B)
+        v = dev.link = Mock()
+        v.channel = 1
+        v.query.side_effect = ['NONE', 'NONE']
+        dev._snapshot = Mock(return_value={'layout': 1})
+        dev._memory_files = Mock(return_value={})
+        dev.calibrate = Mock()
+        with self.assertRaisesRegex(AvError, 'seed not found'):
+            dev.calibrate_auto(None, log=lambda _: None)
+        v.write.assert_not_called()
+        dev.calibrate.assert_not_called()
+
     def test_aliased_slots_are_not_applied(self):
         from unittest.mock import patch
         dev = AV3656B.__new__(AV3656B)

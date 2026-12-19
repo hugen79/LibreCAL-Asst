@@ -95,8 +95,10 @@ static void readAv3656B(Scpi &scpi, InstrumentReadResult &result, const QString 
             const QString prefix = QString("SENS%1:").arg(ch);
             const QString method = query(prefix + "CORR:COLL:METH?").toUpper();
             const QString type = query(prefix + "CORR:COLL:METH:TYPE?").toUpper();
-            if (method != "SPARSOLT" || type != "SOLT2")
-                job.blockedReason = QString("CH%1: %2 / %3").arg(ch).arg(method, type);
+            if (method != "SPARSOLT" || type != "SOLT2") {
+                if (method == "NONE" && type == "NONE") job.needsInit = true;
+                else job.blockedReason = QString("CH%1: %2 / %3").arg(ch).arg(method, type);
+            }
             job.points = query(prefix + "SWE:POIN?").toInt();
             const double bw = query(prefix + "BAND:RES?").toDouble();
             job.startHz = query(prefix + "FREQ:STAR?").toDouble();

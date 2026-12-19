@@ -1,12 +1,18 @@
 LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
 
 仅适用于 CETC41 AV3656B，固件 1.3.0，按通道进行双端口 SOLT2。不适用于 AV3629A。
-1. 先备份所有通道。GUI 按计划顺序覆盖各通道校准，失败时停止，不自动回滚。
+1. 先备份所有通道。GUI 按计划顺序覆盖各通道校准，失败时停止；已初始化通道不自动回滚。
 2. 将四端口 LibreCAL 的 P1、P2 同号接到仪器，连接 USB，等待温度稳定。
 3. 每个通道至少显示一条 S 参数迹线，选择立即触发，设好频率、点数和 IFBW。
 4. 输入仪器 IP，Socket 端口设为 1024，读取设置。每个通道 7 步，缺少的 S 参数由临时窗口补齐。
    保留一个可用窗口，检查所列通道。运行中勿改动窗口，结束时程序删除自己创建的迹线和窗口。
-   仅用于已初始化的 SPARSOLT / SOLT2 通道。NONE、内部窗口 33 或拒绝修正时停止。
+   已初始化的 SPARSOLT / SOLT2 通道可直接校准。NONE/NONE 自动初始化仅限单一 CH1、一个窗口、
+   S11-only 或标准四条 S 参数迹线、校正关闭、立即触发和线性扫描；其他布局会停止。
+   自动初始化先在仪器内备份为 LibreCAL-before-init.cst，再载入已有的 LibreCAL-init.cst
+   （S11-only）或 LibreCAL-init4.cst（四条迹线）。种子只提供校准结构，随后必须重新测量覆盖并强制复验；
+   原扫描和校准件设置会恢复，失败时尝试恢复备份。种子缺失时停止，不能在没有种子的情况下从 NONE 开始。
+   本机已放入上述两个种子文件，请勿删除；若删除或被清空，自动初始化会停止。
+   内部窗口 33 或拒绝修正时停止。
    不要用远程内置标准采集尝试初始化：实测首次 OPEN 后仪器端 sna.exe 崩溃，根因未明。
    内置 COLL:SAVE 可能改写其他通道。出现崩溃、弹窗或冻结时停止操作并检查面板。
 5. 核对扫描参数和 FACTORY 系数集，开始校准。不要操作仪器或移动电缆。
@@ -17,12 +23,22 @@ LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
 测试中 100 kHz 首点对噪声较敏感，需要较高重复性时可先试 300 Hz IFBW。
 
 Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV3629A.
-1. Back up all channels. The GUI overwrites the listed channels in order and stops on failure without rollback.
+1. Back up all channels. The GUI overwrites the listed channels in order and stops on failure;
+   an already initialized channel is not rolled back automatically.
 2. Connect ports 1 and 2 of the four-port LibreCAL to the matching VNA ports. Connect USB and warm up.
 3. Display at least one S-parameter per channel, select Immediate trigger and configure each sweep.
 4. Enter the IP, set Socket port to 1024 and read settings. Expect seven steps per channel.
    Leave a spare window for temporary traces. Do not change the layout until cleanup is complete.
-   Use only initialized SPARSOLT / SOLT2 channels. NONE and native window 33 block calibration.
+   Initialized SPARSOLT / SOLT2 channels can be calibrated directly. NONE/NONE auto-initialization
+   is limited to one CH1, one window, the standard S11-only or four-S-parameter layout, correction
+   OFF, Immediate trigger and a linear sweep; other layouts stop.
+   It backs up the state to LibreCAL-before-init.cst, then loads the existing on-instrument
+   LibreCAL-init.cst (S11-only) or LibreCAL-init4.cst (four traces). The seed only provides the
+   calibration structure: fresh measurements must overwrite it and pass verification. Original
+   sweep and kit settings are restored; a failure attempts to restore the backup. It stops if the
+   seed is missing and cannot initialize NONE without that seed.
+   Both seeds are already installed on this instrument; do not delete them.
+   Native window 33 or refused correction also stops calibration.
    Do not attempt remote native initialization: sna.exe crashed after OPEN during a bench test.
    The cause is unknown. Native COLL:SAVE can alter other channels. Stop if the panel freezes.
 5. Check sweep settings and FACTORY, then start. Do not operate the VNA or move cables during the run.
@@ -40,8 +56,12 @@ Add --channel 2 to --dump-plan or --run-plan to target only CH2. --run-plan writ
 Python (from source, module ports initially NONE / 源码版，模块各端口初始为 NONE):
 python -m librecal_asst.av3656b info --host <IP>
 python -m librecal_asst.av3656b calibrate --host <IP> --channel 1 --librecal COM11
-Replace COM11 with your serial port. The second command writes calibration without prompting.
-请替换实际串口号。第二条命令无需确认即写入校准。
+python -m librecal_asst.av3656b calibrate --auto-init --host <IP> --channel 1 --librecal COM11
+Replace COM11 with your serial port. The calibrate command writes calibration without prompting.
+--auto-init loads the CH1 seed when the channel is NONE/NONE, then calibrates. It refuses
+unsupported layouts or missing seeds before writing. Add --auto-init only for the single-CH1
+standard-layout case; do not combine it with a different model or channel.
+请替换实际串口号。第二条命令无需确认即写入校准；--auto-init 用于未初始化的单一 CH1。
 
 无需机内初始化的软件修正 / Software-only calibration from an uncalibrated state
 

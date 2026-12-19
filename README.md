@@ -19,8 +19,13 @@ A native Windows GUI (`gui-qt/`, C++ / Qt 5.5.1, Windows XP–11) runs the same 
 
 **Experimental CETC41 AV3656B (firmware 1.3.0 only):** set Socket port to **1024** and read settings.
 The preview plans SOLT2 per channel and temporarily adds missing S-parameters in a spare window.
-Use Immediate triggering. Back up **all** channels first. Uninitialized channels may reject correction;
-the driver does not run native `COLL:SAVE` because it can affect other channels. See [AV3656B quick start](docs/AV3656B.txt) and
+Use Immediate triggering. Back up **all** channels first. An uninitialized NONE/NONE single CH1 with the
+standard S11-only or four-trace layout can be initialized automatically from the `LibreCAL-init.cst`
+or `LibreCAL-init4.cst` seed stored in the instrument, after backing up the current state to
+`LibreCAL-before-init.cst`; other channels or layouts are refused. The seed only restores the
+calibration structure, then fresh LibreCAL measurements overwrite it and verification is mandatory.
+The driver does not run native `COLL:SAVE` because it can affect other channels. See
+[AV3656B quick start](docs/AV3656B.txt) and
 [bench notes](docs/av3656b.md). This does not enable the AV3629A.
 
 ![LibreCAL-Asst main window](docs/figures/main-window-en.png)
