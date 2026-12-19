@@ -6,6 +6,26 @@ from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_internal_window_blocks_even_complete_traces(self):
+        link = _Channel.__new__(_Channel)
+        link.query = Mock(side_effect=['1,33', 'No Errors'])
+        link.write = Mock()
+        with self.assertRaisesRegex(AvError, 'window 33'):
+            with link.temporary_traces():
+                self.fail('must stop before making changes')
+        link.write.assert_not_called()
+
+    def test_uninitialized_channel_never_touches_module(self):
+        dev = AV3656B.__new__(AV3656B)
+        dev.inspect = Mock(return_value=(201, 1e5, 8.5e9, 30000))
+        dev.link = Mock()
+        dev.link.query.return_value = 'NONE'
+        cal = Mock()
+        with self.assertRaisesRegex(AvError, 'not initialized'):
+            dev.calibrate(cal, log=lambda _: None)
+        dev.link.write.assert_not_called()
+        cal.identify.assert_not_called()
+
     def test_channel_scope(self):
         for cmd, expected in [('INIT:IMM','INIT3:IMM'), ('INIT:CONT OFF','INIT:CONT OFF'),
                               ('CALC:DATA? SCORR12','CALC3:DATA? SCORR12'),

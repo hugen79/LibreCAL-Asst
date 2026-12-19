@@ -99,19 +99,34 @@ class _Channel(AV3629A):
         if len(fields) % 2 or not all(fields) or any(any(c in x for c in '\r\n;"\'') for x in fields):
             raise AvError('invalid measurement catalogue')
         pairs = list(zip(fields[::2], fields[1::2]))
+        if any('_WIN33_' in name.upper() for name, _ in pairs):
+            raise AvError('exit native calibration first')
         self._measurements = {s.upper(): name for name, s in pairs}
         if not set(PARAMS).intersection(self._measurements):
             raise AvError('no S-parameter measurements')
         return pairs
 
+    def windows(self):
+        raw = self.query('DISP:CAT?').strip('"')
+        self.check('display catalogue')
+        try:
+            windows = [int(x) for x in raw.split(',')]
+        except ValueError as err:
+            raise AvError('invalid window catalogue') from err
+        if 33 in windows:
+            raise AvError('native calibration window 33 detected; check instrument panel')
+        if len(windows) != len(set(windows)) or not all(1 <= i <= 32 for i in windows):
+            raise AvError('invalid window catalogue')
+        return set(windows)
+
     @contextmanager
     def temporary_traces(self):
+        windows = self.windows()
         before = self.catalogue()
         missing = [s for s in PARAMS if s not in self._measurements]
         if not missing:
             yield
             return
-        windows = {int(x) for x in self.query('DISP:CAT?').strip('"').split(',')}
         win = next((i for i in range(1, 33) if i not in windows), None)
         if not win or self.query(f'DISP:WIND{win}:STAT?') not in ('OFF', '0'):
             raise AvError('no free window')
@@ -168,6 +183,7 @@ class AV3656B:
         if len(fields) != 4 or fields[:2] != ['CETC41', 'AV3656B'] or fields[3] != '1.3.0':
             raise AvError('requires CETC41 AV3656B firmware 1.3.0')
         v.check('initial error queue')
+        v.windows()
         v.catalogue()
         self.freq = self.grid()
         self.bw = v.ifbw()
@@ -228,6 +244,10 @@ class AV3656B:
     def calibrate(self, cal, log=print):
         log(self.inspect())
         v = self.link
+        if (v.query('SENS:CORR:COLL:METH?').upper() != 'SPARSOLT' or
+                v.query('SENS:CORR:COLL:METH:TYPE?').upper() != 'SOLT2'):
+            raise AvError('channel not initialized for SOLT2; no coefficients written')
+        v.check('SOLT2 readiness')
         info = cal.identify()
         if not info['stable'] or info['ports'] != 4 or any(cal.get_port(p) != 'NONE' for p in range(1, 5)):
             raise AvError('requires stable idle four-port LibreCAL')

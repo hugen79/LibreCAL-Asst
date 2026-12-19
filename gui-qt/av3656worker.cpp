@@ -238,6 +238,7 @@ class AvSession {
         if (w && text.isEmpty()) return result;
         for (const QString &s : text.split(',')) {
             const int id = s.trimmed().toInt();
+            require(w || id != 33, "Native calibration window 33 detected. Check the instrument panel.");
             require(id >= 1 && id <= (w ? 8 : 32) && !result.contains(id), "invalid " + cmd + " reply: " + text);
             result.insert(id);
         }
@@ -320,11 +321,17 @@ class AvSession {
         require(Scpi::isAv3656B(idn), "expected CETC41 AV3656B firmware 1.3.0, got " + idn);
         emit worker.log(QString("AV3656B CH%1 via TCP 1024: ").arg(cfg.channel) + idn);
         check("pre-existing instrument error");
+        require(!ids().isEmpty(), "No display window available");
         sweep();
         active = query("SERV:CHAN:ACT?").toInt();
         require(active >= 1 && active <= 64, "invalid active channel");
         activeName = selection(active);
         original = catalogue();
+        for (const QString &name : original.keys())
+            require(!name.contains("_WIN33_", Qt::CaseInsensitive), "Exit native calibration first");
+        require(query(sens() + "CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
+                query(sens() + "CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
+                "CH not initialized for SOLT2. No coefficients written. Back up all channels first.");
         selected = active == cfg.channel ? activeName : selection(cfg.channel);
         require(selected.isEmpty() || original.contains(selected), "original trace not found");
         for (auto it = original.constBegin(); it != original.constEnd(); ++it)

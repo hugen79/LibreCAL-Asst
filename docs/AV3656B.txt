@@ -6,7 +6,9 @@ LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
 3. 每个通道至少显示一条 S 参数迹线，选择立即触发，设好频率、点数和 IFBW。
 4. 输入仪器 IP，Socket 端口设为 1024，读取设置。每个通道 7 步，缺少的 S 参数由临时窗口补齐。
    保留一个可用窗口，检查所列通道。运行中勿改动窗口，结束时程序删除自己创建的迹线和窗口。
-   新通道若拒绝修正，软件会停止。不要自动执行内置 COLL:SAVE，它可能改写其他通道的校准。
+   仅用于已初始化的 SPARSOLT / SOLT2 通道。NONE、内部窗口 33 或拒绝修正时停止。
+   不要用远程内置标准采集尝试初始化：实测首次 OPEN 后仪器端 sna.exe 崩溃，根因未明。
+   内置 COLL:SAVE 可能改写其他通道。出现崩溃、弹窗或冻结时停止操作并检查面板。
 5. 核对扫描参数和 FACTORY 系数集，开始校准。不要操作仪器或移动电缆。
 6. 程序强制复测开路、短路、负载及双向直通。成功后校正开启；若写入中断或校验失败，
    请确认校正关闭，重新校准或恢复备份。不要使用未验证的系数。
@@ -20,7 +22,9 @@ Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV362
 3. Display at least one S-parameter per channel, select Immediate trigger and configure each sweep.
 4. Enter the IP, set Socket port to 1024 and read settings. Expect seven steps per channel.
    Leave a spare window for temporary traces. Do not change the layout until cleanup is complete.
-   Fresh channels can reject correction. Native COLL:SAVE may alter other channels and is not automated.
+   Use only initialized SPARSOLT / SOLT2 channels. NONE and native window 33 block calibration.
+   Do not attempt remote native initialization: sna.exe crashed after OPEN during a bench test.
+   The cause is unknown. Native COLL:SAVE can alter other channels. Stop if the panel freezes.
 5. Check sweep settings and FACTORY, then start. Do not operate the VNA or move cables during the run.
 6. Open, short, load and bidirectional through checks are mandatory. Success enables correction.
    After an interrupted upload or failed check, confirm correction is off and recalibrate or restore a backup.

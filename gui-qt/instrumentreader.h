@@ -18,6 +18,7 @@ struct ChannelJob {
     double stopHz;
     int level;           // 3 = reflection+transmission, 2 = full SOLT, 1 = single port, 0 = thru
     QStringList missing; // AV3656B measurements to supply temporarily for this job
+    QString blockedReason; // non-empty prevents starting a batch before any channel is changed
 };
 
 struct InstrumentReadConfig {

@@ -89,7 +89,7 @@ MainWindow::MainWindow(QWidget *parent)
     tempTimer = new QTimer(this);
     tempTimer->setInterval(3000);
     connect(tempTimer, SIGNAL(timeout()), this, SLOT(pollLibreCal()));
-    tempTimer->start();
+    if (!g_headless) tempTimer->start();
 
     updateRunEnabled();
 
@@ -336,6 +336,25 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
         }
     }
     av3656 = result.ok && result.av3656;
+    if (av3656) {
+        QStringList blocked;
+        for (const ChannelJob &job : plan)
+            if (!job.blockedReason.isEmpty()) blocked << job.blockedReason;
+        if (!blocked.isEmpty()) {
+            vnaReady = false;
+            plan.clear();
+            showPlan();
+            rebuildSteps();
+            const QString msg = T("AV3656B 未就绪：%1。需已有双端口 SOLT2，未写入任何通道。",
+                                  "AV3656B not ready: %1. Existing SOLT2 required; no channels written.")
+                                  .arg(blocked.join("; "));
+            ui->lblVnaInfo->setText(msg);
+            ui->lblVnaInfo->setToolTip(QString());
+            onLog(msg);
+            updateRunEnabled();
+            return;
+        }
+    }
     if (!result.ok || plan.isEmpty()) {
         const QString error = !result.ok ? result.error : targetChannel
             ? T("未检测到可校准的 CH%1。", "CH%1 not found in the calibration plan.").arg(targetChannel)

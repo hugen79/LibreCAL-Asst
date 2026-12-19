@@ -28,6 +28,8 @@ static QList<int> avIds(QString text, int upper)
     if (text.trimmed().isEmpty()) return ids; // an empty window is legal
     for (const QString &field : text.split(',')) {
         const int id = field.trimmed().toInt();
+        if (upper == 32 && id == 33)
+            throw QString("AV3656B: native calibration window 33 detected. Check the front panel; no calibration started.");
         if (id < 1 || id > upper || ids.contains(id))
             throw QString("Invalid AV3656B display catalogue: %1").arg(text.left(120));
         ids << id;
@@ -77,6 +79,8 @@ static void readAv3656B(Scpi &scpi, InstrumentReadResult &result, const QString 
             QSet<QString> names;
             for (int i = 0; i < fields.size(); i += 2) {
                 const QString name = fields[i].trimmed(), param = fields[i+1].trimmed().toUpper();
+                if (name.contains("_WIN33_", Qt::CaseInsensitive))
+                    throw QString("Exit the instrument's native calibration before reading settings.");
                 if (name.isEmpty() || names.contains(name) || param.isEmpty())
                     throw QString("AV3656B CH%1: invalid measurement name or parameter").arg(ch);
                 names.insert(name);
@@ -89,6 +93,10 @@ static void readAv3656B(Scpi &scpi, InstrumentReadResult &result, const QString 
             job.level = 2;
             job.stepBase = 7 * result.plan.size();
             const QString prefix = QString("SENS%1:").arg(ch);
+            const QString method = query(prefix + "CORR:COLL:METH?").toUpper();
+            const QString type = query(prefix + "CORR:COLL:METH:TYPE?").toUpper();
+            if (method != "SPARSOLT" || type != "SOLT2")
+                job.blockedReason = QString("CH%1: %2 / %3").arg(ch).arg(method, type);
             job.points = query(prefix + "SWE:POIN?").toInt();
             const double bw = query(prefix + "BAND:RES?").toDouble();
             job.startHz = query(prefix + "FREQ:STAR?").toDouble();
