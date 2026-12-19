@@ -6,6 +6,14 @@ from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_batch_rejects_invalid_channel_list_before_io(self):
+        from librecal_asst.av3656batch import batch
+        cal = Mock()
+        for channels in ([], [1,1], [0], [1,65]):
+            with self.assertRaises(AvError):
+                batch('unused', channels, cal)
+        cal.identify.assert_not_called()
+
     def test_software_export_rejects_mismatched_sweep(self):
         device = AV3656B.__new__(AV3656B)
         device.link = Mock(channel=1)

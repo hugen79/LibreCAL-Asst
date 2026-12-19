@@ -57,3 +57,12 @@ ports and sweep. Use new filenames. Touchstone output assumes 50 ohms, order S11
 
 python -m librecal_asst.av3656b software --host <IP> --channel 1 --librecal COM11 --profile cal.json
 python -m librecal_asst.av3656b export --host <IP> --channel 1 --profile cal.json --out dut.s2p
+
+批量软件修正 / Batch software profiles (Python only)
+python -m librecal_asst.av3656batch --host <IP> --channels 1,2 --librecal COM11 --out profiles
+
+指定已存在的通道，包含当前活动通道。各通道都需选中测量、有四条可读迹线、校正关闭。
+程序不会创建通道或上传系数。指定新目录，所有通道复测通过后才输出每个通道的 JSON。
+Each channel must already exist with a selected measurement, all four traces and correction OFF.
+Include the active channel. Use a new folder. No channel creation or coefficient upload. After all
+checks pass, use export with the matching channel and profile, e.g. --channel 2 --profile profiles/CH2.json.
