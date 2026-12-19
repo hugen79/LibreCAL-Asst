@@ -193,6 +193,31 @@ class AV3656B:
         v.check('read settings')
         return len(self.freq), self.freq[0], self.freq[-1], self.bw
 
+    def kit_info(self):
+        """Read class assignments, not acquisition commands. No serial module required."""
+        self.inspect()
+        def ask(suffix):
+            cmd = 'SENS:CORR:COLL:CKIT:' + suffix + '?'
+            value = self.link.query(cmd).strip().strip('"')
+            self.link.check(cmd)
+            if not value:
+                raise AvError('empty response: ' + cmd)
+            return value
+
+        kit = ask('SEL'), ask('NAME')
+        labels, classes = {}, {}
+        for i, name in enumerate(('S11A','S11B','S11C','S21T','S22A','S22B','S22C','S12T'), 1):
+            order = [int(x) for x in ask(f'OLIST{i}').split(',')]
+            if not all(1 <= x <= 50 for x in order) or order[0] != int(ask(f'ORD{i}')):
+                raise AvError('inconsistent standard list for ' + name)
+            for x in order:
+                if x not in labels:
+                    labels[x] = ask(f'STAN{x}:LAB')
+            classes[name] = [(x, labels[x]) for x in order]
+        if kit != (ask('SEL'), ask('NAME')):
+            raise AvError('kit changed during inspection')
+        return kit, classes
+
     def sample(self, names, corrected):
         v = self.link
         # The first completed scan can still carry S12 from the previous standard.
@@ -331,7 +356,7 @@ class AV3656B:
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action', choices=['info','calibrate'])
+    ap.add_argument('action', choices=['info','kit-info','calibrate'])
     ap.add_argument('--host', required=True)
     ap.add_argument('--channel', type=int, default=1)
     ap.add_argument('--librecal')
@@ -342,6 +367,11 @@ if __name__ == '__main__':
     try:
         if args.action == 'info':
             print('points, start Hz, stop Hz, IFBW Hz:', device.inspect())
+        elif args.action == 'kit-info':
+            kit, classes = device.kit_info()
+            print('Kit:', *kit)
+            for name, standards in classes.items():
+                print(name, ', '.join(f'SST{i}: #{x} {label}' for i, (x, label) in enumerate(standards, 1)))
         else:
             module = LibreCAL.open(args.librecal)
             try:

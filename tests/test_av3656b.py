@@ -6,6 +6,28 @@ from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_kit_classes_are_not_standard_numbers(self):
+        dev = AV3656B.__new__(AV3656B)
+        dev.inspect = Mock()
+        dev.link = Mock()
+        data = {'SEL': '10', 'NAME': '85033E'}
+        for i, order in enumerate(('2,7','1,5','3,6','4','7,2','5,1','6,3','4'), 1):
+            data[f'OLIST{i}'], data[f'ORD{i}'] = order, order[0]
+        for i, label in enumerate(('SHORT M','OPEN M','LOAD M','THRU','SHORT F','LOAD F','OPEN F'), 1):
+            data[f'STAN{i}:LAB'] = label
+        def query(cmd):
+            self.assertTrue(cmd.endswith('?'))
+            return data[cmd[len('SENS:CORR:COLL:CKIT:'):-1]]
+        dev.link.query.side_effect = query
+        kit, classes = dev.kit_info()
+        self.assertEqual(kit, ('10','85033E'))
+        self.assertEqual(classes['S11A'], [(2,'OPEN M'), (7,'OPEN F')])
+        self.assertEqual(classes['S22B'][0], (5,'SHORT F'))
+        data['ORD1'] = '1'
+        with self.assertRaises(AvError):
+            dev.kit_info()
+        dev.link.write.assert_not_called()
+
     def test_internal_window_blocks_even_complete_traces(self):
         link = _Channel.__new__(_Channel)
         link.query = Mock(side_effect=['1,33', 'No Errors'])
