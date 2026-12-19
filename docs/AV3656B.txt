@@ -12,6 +12,9 @@ LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
    （S11-only）或 LibreCAL-init4.cst（四条迹线）。种子只提供校准结构，随后必须重新测量覆盖并强制复验；
    原扫描和校准件设置会恢复，失败时尝试恢复备份。种子缺失时停止，不能在没有种子的情况下从 NONE 开始。
    本机已放入上述两个种子文件，请勿删除；若删除或被清空，自动初始化会停止。
+   程序目前不自动生成第一份种子。原 AV 系列内置校准命令做过受控试验：可建立结构，但 SAVE 会报警告，
+   且保存新种子并重新开启修正后仪器曾再次失去响应。不要把旧的 ENA 兼容 COLL:OPEN 流程用于初始化；
+   详细命令和风险见技术记录 docs/av3656b.md。
    内部窗口 33 或拒绝修正时停止。
    不要用远程内置标准采集尝试初始化：实测首次 OPEN 后仪器端 sna.exe 崩溃，根因未明。
    内置 COLL:SAVE 可能改写其他通道。出现崩溃、弹窗或冻结时停止操作并检查面板。
@@ -38,6 +41,10 @@ Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV362
    sweep and kit settings are restored; a failure attempts to restore the backup. It stops if the
    seed is missing and cannot initialize NONE without that seed.
    Both seeds are already installed on this instrument; do not delete them.
+   The program does not yet generate the first seed automatically. A controlled test of the original
+   AV CORR:COLL commands created a usable structure; however, SAVE emitted a warning and the instrument
+   became unresponsive again after saving a new seed and re-enabling correction. Do not use the old
+   ENA-compatible COLL:OPEN path for initialization; see docs/av3656b.md for the commands and risks.
    Native window 33 or refused correction also stops calibration.
    Do not attempt remote native initialization: sna.exe crashed after OPEN during a bench test.
    The cause is unknown. Native COLL:SAVE can alter other channels. Stop if the panel freezes.
