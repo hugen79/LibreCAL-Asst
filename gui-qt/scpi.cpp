@@ -4,6 +4,8 @@
 
 #include <QTcpSocket>
 #include <QHostAddress>
+#include <QStringList>
+#include <QTextCodec>
 
 Scpi::Scpi(QObject *parent)
     : QObject(parent), sock(0), vxi(0), m_mode(ModeNone), timeoutMs(8000)
@@ -20,7 +22,7 @@ QString Scpi::modeName() const
     switch (m_mode) {
     case ModeSicl:   return "SICL-LAN";
     case ModeVxi11:  return "VXI-11";
-    case ModeTelnet: return "telnet/5025";
+    case ModeTelnet: return QString("TCP/%1").arg(sock->peerPort());
     default:         return "not connected";
     }
 }
@@ -53,16 +55,34 @@ bool Scpi::connectAuto(const QString &host, const QString &siclDevice,
         delete v;
     }
 
-    // 3. raw socket (needs Telnet Server on the instrument)
+    // 3. raw socket (needs Telnet Server on the ENA)
+    if (connectSocket(host, port, timeout)) return true;
+    emit error(QString("cannot connect %1 by SICL-LAN, VXI-11 or socket:%2")
+               .arg(host).arg(port));
+    return false;
+}
+
+bool Scpi::isAv3656B(const QString &idn)
+{
+    const QStringList fields = idn.split(',');
+    return fields.size() == 4 && fields[0].trimmed() == "CETC41"
+        && fields[1].trimmed() == "AV3656B" && !fields[2].trimmed().isEmpty()
+        && fields[3].trimmed() == "1.3.0";
+}
+
+bool Scpi::connectSocket(const QString &host, quint16 port, int timeout)
+{
+    close();
+    timeoutMs = timeout;
     sock = new QTcpSocket(this);
     sock->connectToHost(QHostAddress(host), port);
     if (sock->waitForConnected(timeout)) {
         m_mode = ModeTelnet;
         return true;
     }
-    delete sock; sock = 0;
-    emit error(QString("cannot connect %1 by SICL-LAN, VXI-11 or socket:%2")
-               .arg(host).arg(port));
+    const QString reason = sock->errorString();
+    close();
+    emit error(QString("cannot connect to %1:%2: %3").arg(host).arg(port).arg(reason));
     return false;
 }
 
@@ -103,8 +123,14 @@ QString Scpi::query(const QString &cmd)
         }
         buf += sock->readAll();
         int idx = buf.indexOf('\n');
-        if (idx >= 0)
+        if (idx >= 0) {
+            // CETC41 sends GBK error text, including punctuation in English mode.
+            if (sock->peerPort() == 1024) {
+                if (QTextCodec *gbk = QTextCodec::codecForName("GBK"))
+                    return gbk->toUnicode(buf.constData(), idx).trimmed();
+            }
             return QString::fromLatin1(buf.left(idx)).trimmed();
+        }
     }
     return QString();
 }

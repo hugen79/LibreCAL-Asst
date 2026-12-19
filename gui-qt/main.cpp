@@ -2,6 +2,7 @@
 #include "vxi11.h"
 #include <QApplication>
 #include <QCheckBox>
+#include <QSpinBox>
 #include <QIcon>
 #include <QTimer>
 #include <QStringList>
@@ -64,6 +65,13 @@ int main(int argc, char *argv[])
     const int h = args.indexOf("--host");
     if (h >= 0 && h + 1 < args.size())
         w.setHost(args.at(h + 1));
+    const int portOption = args.indexOf("--port");
+    if (portOption >= 0) {
+        const int port = args.value(portOption + 1).toInt();
+        QSpinBox *field = w.findChild<QSpinBox *>("spPort");
+        if (!field || port < 1 || port > 65535) return 2;
+        field->setValue(port);
+    }
 
     if (args.contains("--dump-plan")) {
         // Diagnostic: read the instrument, print the detected calibration plan and exit. Useful to
@@ -75,6 +83,7 @@ int main(int argc, char *argv[])
             QFile f(args.at(li + 1));
             if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 QTextStream ts(&f);
+                ts.setCodec("UTF-8");
                 ts << text << "\n";
             }
         }
@@ -95,7 +104,7 @@ int main(int argc, char *argv[])
         QTimer *poll = new QTimer(&w);
         poll->setInterval(500);
         QObject::connect(poll, &QTimer::timeout, [&w, poll]() {
-            if (!w.isBusy()) { poll->stop(); QCoreApplication::quit(); }
+            if (!w.isBusy()) { poll->stop(); QCoreApplication::exit(w.runSucceeded() ? 0 : 1); }
         });
         poll->start();
         return a.exec();

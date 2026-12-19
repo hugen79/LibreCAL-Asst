@@ -17,6 +17,11 @@ A native Windows GUI (`gui-qt/`, C++ / Qt 5.5.1, Windows XP–11) runs the same 
 - the LibreCAL module switches standards by itself — the run is automatic, the window stays responsive
   and the instrument state is restored afterwards.
 
+**Experimental CETC41 AV3656B (firmware 1.3.0 only):** set Socket port to **1024** and read settings.
+Only CH1 SOLT2 is supported. Display S11, S21, S12 and S22 first and use Immediate triggering.
+Back up existing calibration before writing. See [AV3656B quick start](docs/AV3656B.txt) and
+[bench notes](docs/av3656b.md). This does not enable the AV3629A.
+
 ![LibreCAL-Asst main window](docs/figures/main-window-en.png)
 
 | Manual | Markdown | Word | PDF |

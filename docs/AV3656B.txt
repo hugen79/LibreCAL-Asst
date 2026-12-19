@@ -1,0 +1,34 @@
+LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
+
+仅适用于 CETC41 AV3656B，固件 1.3.0，CH1 双端口 SOLT2。不适用于 AV3629A。
+1. 先备份仪器状态和已有校准。写入会覆盖 CH1 校准，不能自动回滚。
+2. 将四端口 LibreCAL 的 P1、P2 同号接到仪器，连接 USB，等待温度稳定。
+3. 在 CH1 显示 S11、S21、S12、S22，选择立即触发，设好频率、点数和 IFBW。
+4. 输入仪器 IP，将 Socket 端口设为 1024，点击“读取仪器设置”。应显示 CH1、端口 1,2、7 步。
+5. 核对扫描参数和 FACTORY 系数集，开始校准。不要操作仪器或移动电缆。
+6. 程序强制复测开路、短路、负载及双向直通。成功后校正开启；若写入中断或校验失败，
+   请确认校正关闭，重新校准或恢复备份。不要使用未验证的系数。
+
+0.05 是复数绝对差的异常拦截阈值，不是精度指标。同一模块的复测不能代替独立验证件。
+测试中 100 kHz 首点对噪声较敏感，需要较高重复性时可先试 300 Hz IFBW。
+
+Only for CETC41 AV3656B firmware 1.3.0, CH1 two-port SOLT. Not for AV3629A.
+1. Back up the analyzer state and calibration first. Upload overwrites CH1; there is no automatic rollback.
+2. Connect ports 1 and 2 of the four-port LibreCAL to the matching VNA ports. Connect USB and warm up.
+3. Display S11, S21, S12 and S22 on CH1, select Immediate trigger, and configure the sweep and IFBW.
+4. Enter the IP, set Socket port to 1024 and read settings. Expect CH1, ports 1 and 2, seven steps.
+5. Check sweep settings and FACTORY, then start. Do not operate the VNA or move cables during the run.
+6. Open, short, load and bidirectional through checks are mandatory. Success enables correction.
+   After an interrupted upload or failed check, confirm correction is off and recalibrate or restore a backup.
+
+The 0.05 absolute complex error guard is not an accuracy specification. Reusing the same standards is
+not independent verification. The 100 kHz point was noisy at 30 kHz IFBW; consider 300 Hz IFBW.
+
+Read-only plan / 仅读取计划:
+librecal-asst.exe --host <IP> --port 1024 --dump-plan --log plan.txt
+
+Python (from source, module ports initially NONE / 源码版，模块各端口初始为 NONE):
+python -m librecal_asst.av3656b info --host <IP>
+python -m librecal_asst.av3656b calibrate --host <IP> --librecal COM11
+Replace COM11 with your serial port. The second command writes calibration without prompting.
+请替换实际串口号。第二条命令无需确认即写入校准。

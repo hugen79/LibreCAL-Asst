@@ -8,6 +8,49 @@
 #include <QStringList>
 #include <QTcpSocket>
 #include <algorithm>
+#include <cmath>
+#include <climits>
+
+// The AV3656B accepts a subset of ENA commands but has different measurement
+// names and data access. Never probe it with ENA/SNA trace queries.
+static void readAv3656B(Scpi &scpi, InstrumentReadResult &result)
+{
+    QString catalog = scpi.query("CALC:PAR:CAT?"); // unindexed commands address CH1
+    catalog.remove('"');
+    catalog.remove('\'');
+    const QStringList fields = catalog.split(',');
+    QStringList missing = QStringList() << "S11" << "S21" << "S12" << "S22";
+    for (int i = 0; i + 1 < fields.size(); i += 2) {
+        if (!fields[i].trimmed().isEmpty())
+            missing.removeAll(fields[i + 1].trimmed().toUpper());
+    }
+    if (!missing.isEmpty()) {
+        result.error = QString("AV3656B CH1: create and display the missing traces: %1. "
+                               "All four S-parameters are required for SOLT2.").arg(missing.join(", "));
+        return;
+    }
+
+    ChannelJob job;
+    job.channel = 1;
+    job.ports << 1 << 2;
+    job.level = 2;
+    job.stepBase = 0;
+    job.points = scpi.query("SENS:SWE:POIN?").toInt();
+    const double bw = scpi.query("SENS:BAND:RES?").toDouble();
+    job.startHz = scpi.query("SENS:FREQ:STAR?").toDouble();
+    job.stopHz = scpi.query("SENS:FREQ:STOP?").toDouble();
+    if (job.points < 2 || !std::isfinite(bw) || bw < 1 || bw > INT_MAX
+            || !std::isfinite(job.startHz) || !std::isfinite(job.stopHz)
+            || job.startHz < 100000.0 || job.startHz >= job.stopHz || job.stopHz > 8.5e9) {
+        result.error = "AV3656B CH1: check point count, IFBW and frequency range (100 kHz to 8.5 GHz).";
+        return;
+    }
+    job.ifbw = qRound(bw);
+    result.portCount = 2;
+    result.plan << job;
+    result.av3656 = true;
+    result.ok = true;
+}
 
 // A SNA answers :SENS<n>:SWE:POIN? only for channels that exist, which is the reliable way to find
 // them (PAR:CAT lists only channels that have traces). The probe deliberately uses its own short
@@ -63,7 +106,10 @@ InstrumentReadResult InstrumentReader::read(const InstrumentReadConfig &cfg)
     QObject::connect(&scpi, &Scpi::error, [&lastError](const QString &m) { lastError = m; });
     // A short timeout keeps the wait bounded: three transports are tried, so the worst case is a few
     // seconds rather than half a minute. The window stays responsive because this runs in a thread.
-    if (!scpi.connectAuto(cfg.host, cfg.siclDevice, cfg.vxiDevice, cfg.port, 3000)) {
+    const bool avSocket = cfg.port == 1024;
+    const bool connected = avSocket ? scpi.connectSocket(cfg.host, cfg.port, 3000)
+        : scpi.connectAuto(cfg.host, cfg.siclDevice, cfg.vxiDevice, cfg.port, 3000);
+    if (!connected) {
         result.ok = false;
         result.error = lastError;
         if (result.error.isEmpty())
@@ -72,8 +118,23 @@ InstrumentReadResult InstrumentReader::read(const InstrumentReadConfig &cfg)
     }
     const QString idn = scpi.query("*IDN?");
     result.idn = idn;
-    result.model = idn.split(',').value(1);
+    const QStringList fields = idn.split(',');
+    result.model = fields.value(1).trimmed();
     result.transport = scpi.modeName();
+    if (avSocket || fields.value(0).trimmed().startsWith("CETC", Qt::CaseInsensitive)
+            || result.model.startsWith("AV", Qt::CaseInsensitive)) {
+        if (!avSocket || !Scpi::isAv3656B(idn)) {
+            result.error = "Experimental support requires CETC41 AV3656B firmware 1.3.0, "
+                           "socket port 1024, CH1 only. Check the address and port.";
+        } else {
+            readAv3656B(scpi, result);
+        }
+        return result;
+    }
+    if (result.model.isEmpty()) {
+        result.error = "Missing or invalid *IDN? reply. Check the instrument and socket port.";
+        return result;
+    }
     const bool isSna = idn.contains("Siglent", Qt::CaseInsensitive);
 
     // ---- which channels exist and which ports each one measures ----

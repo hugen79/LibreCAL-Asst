@@ -55,13 +55,13 @@ MIN_FREQ, MAX_FREQ = 300000.0, 9000000000.0
 def _error_is_clean(text: str) -> bool:
     """SYST:ERR? clean reply.
 
-    The AV3629A answers ``0,No error``; the AV3656B (firmware 1.3.0) answers the Chinese
-    ``没有错误``. Both mean the queue is clean.
+    AV3656B firmware 1.3.0 reports ``没有错误`` or ``No Errors`` depending on
+    the front-panel language. Match the entire unnumbered message.
     """
     s = (text or '').strip()
     if s.startswith('0,') or s.startswith('+0,'):
         return True
-    return s in ('没有错误', '无错误', 'No error', '0')
+    return s.casefold() in ('没有错误', '无错误', 'no error', 'no errors', '0')
 
 #: The correction engine on firmware 1.2.5 does **not** use the reverse transmission terms.
 #:
@@ -157,7 +157,7 @@ class AV3629A:
 
     # ── errors ──────────────────────────────────────────────────────────────
     def error(self) -> str:
-        """Next entry of the error queue; '0,...' when clean."""
+        """Read one queue entry. Use _error_is_clean for localized replies."""
         try:
             return self.query('SYST:ERR?', timeout=5.0)
         except (socket.timeout, TimeoutError):

@@ -38,12 +38,12 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow), worker(0), workerThread(0),
       readerThread(0), reader(0),
       tempTimer(0), vnaReady(false), calReady(false), tempStable(false),
-      instrumentPorts(0), instrumentPoints(0), instrumentIfbw(0),
       planIndex(0), chainRunning(false), autoConfirm(false)
 {
     initLanguage();                  // system locale -> Chinese or English UI
     ui->setupUi(this);
     applyUiLanguage();               // replace the Chinese strings baked into the .ui file
+    ui->lblVnaInfo->setWordWrap(true);
     qRegisterMetaType<InstrumentReadResult>("InstrumentReadResult");
 
     // Remember the instrument address between runs; the .ui default (127.0.0.1) is only the
@@ -53,9 +53,12 @@ MainWindow::MainWindow(QWidget *parent)
         const QString saved = s.value("vna/host").toString();
         if (!saved.isEmpty())
             ui->edHost->setText(saved);
+        if (!g_headless && s.value("vna/socketPort").toInt() == 1024)
+            ui->spPort->setValue(1024);
     }
 
     refreshPorts();
+    showPlan();
 
     ui->twSteps->setColumnCount(4);
     ui->twSteps->setHorizontalHeaderLabels(
@@ -70,6 +73,13 @@ MainWindow::MainWindow(QWidget *parent)
     ui->twSteps->setSelectionBehavior(QAbstractItemView::SelectRows);
 
     connect(ui->btnRefresh, SIGNAL(clicked()), this, SLOT(refreshPorts()));
+    ui->spPort->setToolTip(T("AV3656B 1.3.0：手动选择 1024，实验性支持仅限 CH1 双端口校准。",
+                            "AV3656B 1.3.0: select 1024 for experimental CH1 two-port calibration only."));
+    ui->lPort->setToolTip(ui->spPort->toolTip());
+    connect(ui->edHost, SIGNAL(textChanged(QString)), this, SLOT(invalidatePlan()));
+    connect(ui->edSicl, SIGNAL(textChanged(QString)), this, SLOT(invalidatePlan()));
+    connect(ui->edVxi, SIGNAL(textChanged(QString)), this, SLOT(invalidatePlan()));
+    connect(ui->spPort, SIGNAL(valueChanged(int)), this, SLOT(invalidatePlan()));
     connect(ui->btnReadVna, SIGNAL(clicked()), this, SLOT(readInstrumentSettings()));
     connect(ui->btnRun, SIGNAL(clicked()), this, SLOT(startCalibration()));
     connect(ui->btnStop, SIGNAL(clicked()), this, SLOT(stopCalibration()));
@@ -124,7 +134,7 @@ bool MainWindow::isBusy() const
 QString MainWindow::planText() const
 {
     QStringList out;
-    out << ui->lblPlan->text();
+    out << ui->lblVnaInfo->text();
     out << QString("items=%1 channels=%2").arg(ui->twSteps->rowCount()).arg(plan.size());
     for (int i = 0; i < plan.size(); i++) {
         QStringList ps;
@@ -154,8 +164,6 @@ void MainWindow::applyUiLanguage()
     ui->lCoef->setText("Coefficient set");
     ui->btnRefresh->setText("Refresh ports");
 
-    ui->gbPorts->setTitle("Calibration items (detected automatically: every channel and port, "
-                          "all calibrated in one run)");
     ui->lblPlan->setText("Read the instrument settings to list them");
 
     ui->chkAllowUnstable->setText("Allow calibration before temperature stabilizes");
@@ -181,11 +189,15 @@ void MainWindow::refreshPorts()
 
 void MainWindow::updateRunEnabled()
 {
-    const bool running = (workerThread != 0);
+    const bool running = isBusy();
     // LibreVNA blocks the start while the module is warming up, unless the operator opts in.
     const bool tempOk = tempStable || ui->chkAllowUnstable->isChecked();
-    ui->btnRun->setEnabled(!running && !plan.isEmpty() && calReady && tempOk);
-    ui->btnStop->setEnabled(running || chainRunning);
+    ui->btnRun->setEnabled(!running && !readerThread && vnaReady && !plan.isEmpty() && calReady && tempOk);
+    ui->btnStop->setEnabled(running);
+    ui->gbVna->setEnabled(!running);
+    ui->gbCal->setEnabled(!running);
+    ui->btnReadVna->setEnabled(!running && !readerThread);
+    ui->chkVerify->setEnabled(!running && !av3656);
 
     if (!calReady) ui->lblTemp->setText(T("LibreCAL 未检测到", "LibreCAL not detected"));
     else if (tempStable) ui->lblTemp->setText(T("LibreCAL 温度稳定", "LibreCAL temperature stable"));
@@ -197,7 +209,7 @@ void MainWindow::updateRunEnabled()
 
 void MainWindow::pollLibreCal()
 {
-    if (workerThread) return;                 // the worker owns the port while calibrating
+    if (isBusy()) return;                 // the worker owns the port while calibrating
     const QString name = ui->cbSerial->currentText();
     if (name.isEmpty()) { calReady = false; updateRunEnabled(); return; }
 
@@ -232,8 +244,25 @@ QString MainWindow::planSummary() const
     return lines.join("\n");
 }
 
+void MainWindow::invalidatePlan()
+{
+    if (readerThread) discardRead = true;
+    vnaReady = false;
+    av3656 = false;
+    plan.clear();
+    showPlan();
+    rebuildSteps();
+    setWindowTitle("LibreCAL-Asst");
+    ui->lblResult->clear();
+    ui->lblVnaInfo->setText(ui->spPort->value() == 1024
+        ? T("实验性：AV3656B 1.3.0 · TCP/1024 · 仅 CH1", "Experimental: AV3656B 1.3.0 · TCP/1024 · CH1 only")
+        : T("请重新读取仪器设置", "Read instrument settings again"));
+    updateRunEnabled();
+}
+
 void MainWindow::readInstrumentSettings()
 {
+    if (isBusy()) return;
     if (readerThread) {              // one read at a time; the button is disabled while it runs
         onLog(T("正在读取仪器设置…", "Reading the instrument settings..."));
         return;
@@ -244,6 +273,8 @@ void MainWindow::readInstrumentSettings()
     cfg.vxiDevice = ui->edVxi->text().trimmed();
     cfg.port = (quint16)ui->spPort->value();
 
+    invalidatePlan();
+    discardRead = false;
     ui->lblVnaInfo->setText(T("正在读取…", "Reading..."));
     ui->btnReadVna->setEnabled(false);
 
@@ -280,13 +311,17 @@ void MainWindow::onInstrumentRead(const InstrumentReadResult &result)
         t->wait();
     }
     ui->btnReadVna->setEnabled(true);
+    if (discardRead) return; // the endpoint was edited while the worker was reading
     applyReadResult(result);
 }
 
 void MainWindow::applyReadResult(const InstrumentReadResult &result)
 {
+    av3656 = result.ok && result.av3656;
     if (!result.ok) {
-        ui->lblVnaInfo->setText(T("连接失败", "Connection failed"));
+        ui->lblVnaInfo->setText(T("读取失败，请查看日志（AV3656B 使用端口 1024）",
+                                  "Read failed. See log (AV3656B: port 1024)."));
+        ui->lblVnaInfo->setToolTip(result.error);
         if (!result.error.isEmpty())
             onLog("ERROR: " + result.error);
         vnaReady = false;
@@ -298,12 +333,13 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
     }
 
     plan = result.plan;
-    instrumentPorts = result.portCount > 0 ? result.portCount : 4;
+    if (av3656) ui->chkVerify->setChecked(true);
     vnaReady = true;
     {
         // Remember an address that actually answered, so the next launch reconnects to it.
         QSettings s;
         s.setValue("vna/host", result.host);
+        s.setValue("vna/socketPort", ui->spPort->value());
     }
 
     QStringList desc;
@@ -321,7 +357,7 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
                 .arg(T("端口", "ports")).arg(ps.join(","))
                 .arg(job.points).arg(T("点", "pts"))
                 .arg(job.ifbw)
-                .arg(job.startHz / 1e9, 0, 'f', 3)
+                .arg(job.startHz / 1e9, 0, 'f', 4)
                 .arg(job.stopHz / 1e9, 0, 'f', 3);
         items += job.ports.size() * 3;
         for (int a = 0; a < job.ports.size(); a++)
@@ -345,6 +381,12 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
     ui->lblVnaInfo->setToolTip(T("点数与 IFBW 属于每个通道，显示在下方「校准项目」里",
                                  "Point count and IFBW belong to each channel; they are shown "
                                  "under \"Calibration items\""));
+    if (av3656) {
+        ui->lblVnaInfo->setText(T("实验性：AV3656B 1.3.0 · TCP/1024 · 仅 CH1",
+                                  "Experimental: AV3656B 1.3.0 · TCP/1024 · CH1 only"));
+        onLog(T("AV3656B：实验性支持，仅校准 CH1 端口 1、2。需要 S11/S21/S12/S22，强制校验。",
+                "Experimental AV3656B: CH1 SOLT2 ports 1,2 only. Requires S11/S21/S12/S22; verification is mandatory."));
+    }
 
     onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",
             "Instrument settings read: %1 channel(s), %2 calibration item(s)")
@@ -358,6 +400,10 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
 
 void MainWindow::showPlan()
 {
+    ui->gbPorts->setTitle(av3656
+        ? T("校准项目（实验性：仅 CH1，SOLT2 端口 1、2）", "Calibration items (experimental: CH1 only, SOLT2 ports 1,2)")
+        : T("校准项目（自动检测：所有通道与端口，运行时全部校准）",
+            "Calibration items (detected automatically: every channel and port, all calibrated in one run)"));
     // One row per channel, bordered by what can be calibrated there:
     //   blue   = reflection + transmission (enhanced response)
     //   green  = full calibration of the channel's ports
@@ -405,7 +451,7 @@ void MainWindow::showPlan()
                       .arg(T("端口", "ports")).arg(ps.join(","))
                       .arg(job.points).arg(T("点", "pts"))
                       .arg(job.ifbw)
-                      .arg(job.startHz / 1e9, 0, 'f', 3)
+                      .arg(job.startHz / 1e9, 0, 'f', 4)
                       .arg(job.stopHz / 1e9, 0, 'f', 3));
         outer->addWidget(text);
 
@@ -457,8 +503,8 @@ void MainWindow::rebuildSteps()
 
 void MainWindow::startCalibration()
 {
-    if (workerThread || chainRunning) return;
-    if (plan.isEmpty()) {
+    if (isBusy() || readerThread) return;
+    if (!vnaReady || plan.isEmpty()) {
         const QString m = T("没有检测到需要校准的项目，请先点「读取仪器设置」。",
                             "No calibration items detected. Press \"Read instrument settings\" first.");
         if (autoConfirm) { onLog("ERROR: " + m); return; }
@@ -486,6 +532,14 @@ void MainWindow::startCalibration()
         QMessageBox::warning(this, "LibreCAL", m);
         return;
     }
+    if (av3656 && !autoConfirm) {
+        const QString msg = T("实验性 AV3656B 1.3.0（TCP/1024）：仅校准 CH1 端口 1、2。\n"
+                              "这会覆盖现有校准系数，失败时无法自动恢复原系数。请先备份，确认四条 S 参数迹线已显示，触发源为立即触发。是否继续？",
+                              "Experimental AV3656B 1.3.0 (TCP/1024): CH1, ports 1 and 2 only.\n"
+                              "This overwrites calibration coefficients and cannot restore them on failure. Back up first, display all four S-parameters and use immediate triggering. Continue?");
+        if (QMessageBox::warning(this, "AV3656B", msg, QMessageBox::Ok | QMessageBox::Cancel,
+                                 QMessageBox::Cancel) != QMessageBox::Ok) return;
+    }
     // Several channels are calibrated one after another; make sure that is what the operator wants.
     if (plan.size() > 1 && !autoConfirm) {
         const QMessageBox::StandardButton answer = QMessageBox::question(
@@ -505,9 +559,13 @@ void MainWindow::startCalibration()
 
     rebuildSteps();
     ui->teLog->clear();
+    if (av3656)
+        onLog(T("实验性：AV3656B · TCP/1024 · CH1 SOLT2，覆盖现有系数并强制校验。",
+                "Experimental AV3656B · TCP/1024 · CH1 SOLT2: overwrites coefficients; verification required."));
     ui->lblResult->setText("");
     ui->lblResult->setStyleSheet("");
     planIndex = 0;
+    lastRunOk = false;
     chainRunning = true;
     onLog(T("开始校准 %1 个通道", "Starting calibration of %1 channel(s)").arg(plan.size()));
     startChannel(0);
@@ -528,11 +586,12 @@ void MainWindow::startChannel(int index)
     QStringList ps;
     foreach (int p, job.ports) ps << QString::number(p);
     cfg.ports = ps.join(",");
-    cfg.points = instrumentPoints;
-    cfg.ifbw = instrumentIfbw;
-    cfg.startHz = 300000.0;
-    cfg.stopHz = 8500000000.0;
-    cfg.verify = ui->chkVerify->isChecked();
+    cfg.av3656 = av3656;
+    cfg.points = job.points;
+    cfg.ifbw = job.ifbw;
+    cfg.startHz = job.startHz;
+    cfg.stopHz = job.stopHz;
+    cfg.verify = av3656 || ui->chkVerify->isChecked();
     cfg.channel = job.channel;
     cfg.level = job.level;
     cfg.stepOffset = job.stepBase;
@@ -561,8 +620,7 @@ void MainWindow::startChannel(int index)
 void MainWindow::stopCalibration()
 {
     if (worker) worker->stop();
-    if (workerThread && workerThread->isRunning())
-        workerThread->quit();
+    // onFinished owns thread shutdown after the worker restores hardware.
 }
 
 void MainWindow::onLog(const QString &line)
@@ -574,6 +632,7 @@ void MainWindow::onLog(const QString &line)
         QFile f(QString::fromLocal8Bit(path));
         if (f.open(QIODevice::Append | QIODevice::Text)) {
             QTextStream ts(&f);
+            ts.setCodec("UTF-8");
             ts << line << "\n";
         }
     }
@@ -618,16 +677,21 @@ void MainWindow::onFinished(bool ok, const QString &message)
 
     // Move on to the next channel only if this one succeeded; otherwise stop the whole run so the
     // operator sees exactly where it failed.
-    if (ok && planIndex + 1 < plan.size()) {
+    if (ok && !closePending && planIndex + 1 < plan.size()) {
         onLog(T("CH%1 完成：%2", "CH%1 done: %2")
                           .arg(plan[planIndex].channel).arg(message));
         // Give the instrument a moment to release the previous link before opening the next one.
         const int next = planIndex + 1;
-        QTimer::singleShot(800, this, [this, next]() { startChannel(next); });
+        QTimer::singleShot(800, this, [this, next]() {
+            if (closePending) { chainRunning = false; close(); }
+            else startChannel(next);
+        });
         return;
     }
 
     chainRunning = false;
+    lastRunOk = ok;
+    if (closePending) { close(); return; }
     ui->lblResult->setText(ok ? T("校准完成", "Calibration complete")
                               : T("校准失败", "Calibration failed"));
     ui->lblResult->setStyleSheet(ok ? "color:#3fb950; font-weight:bold; font-size:15px;"
@@ -651,6 +715,13 @@ void MainWindow::onError(const QString &msg)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (isBusy()) {
+        event->ignore();
+        closePending = true;
+        ui->lblResult->setText(T("正在停止并恢复仪器…", "Stopping and restoring the instrument..."));
+        stopCalibration();
+        return;
+    }
     if (readerThread) {
         QThread *t = readerThread;
         readerThread = 0;
@@ -658,10 +729,5 @@ void MainWindow::closeEvent(QCloseEvent *event)
         t->quit();
         t->wait();
     }
-    {
-        QSettings s;
-        s.setValue("vna/host", ui->edHost->text().trimmed());
-    }
-    stopCalibration();
     event->accept();
 }

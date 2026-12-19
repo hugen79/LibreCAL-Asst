@@ -9,7 +9,7 @@ CONFIG += windows
 TARGET = librecal-asst
 TEMPLATE = app
 
-SOURCES += main.cpp mainwindow.cpp calworker.cpp instrumentreader.cpp scpi.cpp vxi11.cpp selftest.cpp diagqueries.cpp serialcal.cpp solver.cpp coeffcache.cpp
+SOURCES += main.cpp mainwindow.cpp calworker.cpp av3656worker.cpp instrumentreader.cpp scpi.cpp vxi11.cpp selftest.cpp diagqueries.cpp serialcal.cpp solver.cpp coeffcache.cpp
 HEADERS += mainwindow.h calworker.h instrumentreader.h scpi.h vxi11.h serialcal.h solver.h
 FORMS += mainwindow.ui
 

@@ -178,6 +178,10 @@ void CalWorker::run()
 {
     emit log("Starting electronic calibration ...");
     if (checkStop()) return;
+    if (cfg.av3656) {
+        runAv3656();
+        return;
+    }
 
     // ---------- connect ----------
     Scpi scpi;
@@ -193,6 +197,12 @@ void CalWorker::run()
         // would calibrate against a zero-point sweep.
         emit error("the instrument did not answer *IDN?; check the connection and try again");
         emit finished(false, "instrument did not identify itself");
+        return;
+    }
+    if (idn.contains("CETC", Qt::CaseInsensitive) ||
+        idn.section(',', 1, 1).trimmed().startsWith("AV", Qt::CaseInsensitive)) {
+        emit error("CETC instruments must not use the ENA/SNA calibration path; read settings again");
+        emit finished(false, "wrong instrument protocol");
         return;
     }
     // The Siglent SNA5000X answers the same SCPI for most of what a calibration needs, but differs in
@@ -842,4 +852,3 @@ void CalWorker::run()
                                   : "%1-port calibration over %2 points (verification skipped)")
                              .arg(okPorts.size()).arg(cfgPoints));
 }
-

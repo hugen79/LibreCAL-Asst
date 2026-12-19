@@ -1,0 +1,39 @@
+import unittest
+from unittest.mock import Mock
+
+from librecal_asst.av3656b import AV3656B, AvError, KEYS, banks, compare, parse_coef
+from librecal_asst.solvers import PortTerms
+
+
+class HybridTests(unittest.TestCase):
+    def test_count_prefix(self):
+        for reply in ('2,1,2,3,4', '1,2,3,4'):
+            self.assertEqual(parse_coef(reply, 2), [1+2j, 3+4j])
+        for invalid in ('1,1,2,3,4', '1,2', '1,2,nan,4', '1,2,3,9e99'):
+            with self.assertRaises(AvError):
+                parse_coef(invalid, 2)
+
+    def test_reverse_slot(self):
+        terms = PortTerms([1., 2.], (1, 2))
+        for idx, key in enumerate(KEYS, 1):
+            name, r, s = key.split(',')
+            target = int(r) if r == s else (int(r), int(s))
+            getattr(terms, name.lower())[target] = [complex(idx), complex(idx, 1)]
+        coef, slots = banks(terms)
+        self.assertEqual(coef['ES,2,2'], [12, 12+1j])
+        self.assertEqual(terms.es[2], [8, 8+1j])
+        self.assertEqual([slots[k][0] for k in KEYS], list(range(1, 13)))
+        self.assertEqual([k for k in KEYS if coef[k] != slots[k]], ['ES,2,2'])
+
+    def test_reject_unknown_firmware_before_io(self):
+        dev = AV3656B.__new__(AV3656B)
+        dev.link = Mock()
+        dev.link.identify.return_value = 'CETC41,AV3656B,example,1.3.1'
+        with self.assertRaises(AvError):
+            dev.inspect()
+        dev.link.write.assert_not_called()
+
+    def test_check_every_point(self):
+        for trace in ([0, .1, 0], [0, float('inf'), 0], [0, 0]):
+            with self.assertRaises(AvError):
+                compare(trace, [0, 0, 0], 'S12', .05)

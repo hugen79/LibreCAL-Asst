@@ -25,6 +25,7 @@ struct InstrumentReadConfig {
 
 struct InstrumentReadResult {
     bool ok = false;
+    bool av3656 = false;  // only set for a verified AV3656B on the dedicated socket
     QString host;
     QString error;       // transport failure text when !ok
     QString idn;

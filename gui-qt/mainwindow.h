@@ -25,10 +25,12 @@ public:
     void setAutoConfirm(bool on);        // skip the dialogs (--run-plan, automated runs)
     static void setHeadless(bool on);    // suppress the startup auto-read (diagnostic modes)
     bool isBusy() const;
+    bool runSucceeded() const { return lastRunOk; }
 
 private slots:
     void refreshPorts();
     void readInstrumentSettings();
+    void invalidatePlan();
     void readInstrumentSettingsSync();   // blocking variant for the command-line modes
     void onInstrumentRead(const InstrumentReadResult &result);
     void pollLibreCal();
@@ -60,11 +62,12 @@ private:
     InstrumentReader *reader;
     QTimer *tempTimer;
     bool vnaReady;
+    bool av3656 = false;
+    bool discardRead = false;
+    bool lastRunOk = false;
+    bool closePending = false;
     bool calReady;
     bool tempStable;
-    int instrumentPorts;      // how many ports the instrument reports
-    int instrumentPoints;     // point count reported by the instrument (read-only)
-    int instrumentIfbw;       // IFBW reported by the instrument (read-only)
     QVector<ChannelJob> plan;
     int planIndex;            // which channel is running now
     bool chainRunning;        // a multi-channel run is in progress

@@ -23,6 +23,8 @@ public:
     // Tries SICL-LAN, then VXI-11, then the raw socket; returns on the first that opens.
     bool connectAuto(const QString &host, const QString &siclDevice,
                      const QString &vxiDevice, quint16 port, int timeout = 8000);
+    bool connectSocket(const QString &host, quint16 port, int timeout);
+    static bool isAv3656B(const QString &idn);
     void close();
     bool write(const QString &cmd);
     QString query(const QString &cmd);

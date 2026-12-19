@@ -5,6 +5,7 @@
 #include <QString>
 #include <vector>
 #include <complex>
+#include <atomic>
 
 typedef std::complex<double> Complex;
 
@@ -28,6 +29,7 @@ public:
         int channel;          // measurement channel to calibrate; 0 = the instrument's active one
         int level;            // 0 = response (thru) calibration, otherwise the reflection path
         int stepOffset;       // where this channel's steps start in the GUI table
+        bool av3656 = false;  // exact CETC41 AV3656B 1.3.0; separate socket protocol
     };
 
     explicit CalWorker(const Config &cfg, QObject *parent = 0);
@@ -45,7 +47,8 @@ signals:
 
 private:
     Config cfg;
-    volatile bool stopped;
+    std::atomic<bool> stopped;
+    void runAv3656();
     bool checkStop();
 };
 
