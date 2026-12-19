@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from .av3629a.instrument import AV3629A, AvError, SCORR_ORDER
+from .av3629a.instrument import AV3629A, AvError, SCORR_ORDER, _error_is_clean
 from .calibration import load_truth, solve
 from .librecal import LibreCAL
 from .solvers import PortTerms, correct_two_port, model_forward
@@ -96,6 +96,19 @@ def _missing_channel(text):
     return '通道' in s and any(word in s for word in ('没有', '未', '找不到', '不存在'))
 
 
+def _native_save_warning(text):
+    """The 1.3.0 native SOLT2 save can warn while still creating the 12-term structure."""
+    s = (text or '').casefold()
+    return ("can't complete calibration" in s or "cannot complete calibration" in s or
+            "integrant standard calibration" in s or
+            ('校准' in s and ('不能完成' in s or '无法完成' in s)))
+
+
+def _seed_filename(name):
+    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
+    return bool(name) and name.casefold().endswith('.cst') and all(c in allowed for c in name)
+
+
 class _Channel(AV3629A):
     def __init__(self, host, port, channel):
         if not 1 <= channel <= 64:
@@ -105,6 +118,10 @@ class _Channel(AV3629A):
 
     def write(self, cmd):
         super().write(addressed(cmd, self.channel))
+
+    def write_global(self, cmd):
+        """Send a channel-global command without adding the channel prefix."""
+        AV3629A.write(self, cmd)
 
     def _scorr(self, k, values=None):
         if values is None:
@@ -355,7 +372,8 @@ class AV3656B:
         seed = seed1 if meta['layout'] == 1 else seed4
         files = self._memory_files()
         if seed.casefold() not in files:
-            raise AvError(f'required initialization seed not found on the instrument: {seed}')
+            log(f'Auto-init: {seed} missing; generating it from native SOLT2 and LibreCAL')
+            return self.generate_seed(cal, log=log, seed=seed)
         backup = 'LibreCAL-before-init.cst'
         v.write(f"MMEM:STOR '{backup}'")
         time.sleep(1.2)
@@ -387,6 +405,117 @@ class AV3656B:
                 except Exception as rollback:
                     raise AvError(f'{exc}; rollback failed: {rollback}') from exc
             raise
+
+    def generate_seed(self, cal, log=print, *, seed=None):
+        """Create a .cst seed from a fresh single CH1 using the original AV CORR:COLL path."""
+        v = self.link
+        if v.channel != 1:
+            raise AvError('seed generation supports CH1 only')
+        info = cal.identify()
+        if (not info.get('stable') or info.get('ports') != 4 or
+                any(cal.get_port(p) != 'NONE' for p in range(1, 5))):
+            raise AvError('requires stable idle four-port LibreCAL')
+        meta = self._snapshot()
+        kit_name = v.query('SENS1:CORR:COLL:CKIT:NAME?').strip()
+        kit_index = int(v.query('SENS1:CORR:COLL:CKIT:SEL?'))
+        if kit_name != '85033E':
+            raise AvError('native seed generation currently requires calibration kit 85033E')
+        target = seed or ('LibreCAL-init.cst' if meta['layout'] == 1 else 'LibreCAL-init4.cst')
+        if not _seed_filename(target):
+            raise AvError('invalid seed filename')
+        files = self._memory_files()
+        if target.casefold() in files:
+            raise AvError('seed file already exists: ' + target)
+        flags = {name: v.query(f'SENS1:CORR:{name}?').strip() for name in ('TST', 'ISOL', 'SFOR')}
+        if any(value.upper() not in ('ON', 'OFF', '1', '0') for value in flags.values()):
+            raise AvError('invalid calibration-option state')
+        backup = 'LibreCAL-before-seed.cst'
+        v.write(f"MMEM:STOR '{backup}'")
+        time.sleep(1.2)
+        if v.query('*OPC?', timeout=30).strip() not in ('1', '+1'):
+            raise AvError('backup save incomplete')
+        v.check('backup save')
+        if backup.casefold() not in self._memory_files():
+            raise AvError('backup file was not created')
+        log(f'Seed generation: backup {backup}; target {target}')
+        try:
+            def acquire(port, label, stan):
+                cal.release()
+                if label == 'THROUGH':
+                    cal.set_port(1, 'THROUGH', 2)
+                else:
+                    cal.set_port(port, label)
+                time.sleep(3 if label == 'THROUGH' else 2)
+                v.command('INIT:CONT OFF')
+                v.command(f'SENS:CORR:COLL {stan}')
+                v.write_global('INIT:IMM')
+                if v.query('*OPC?', timeout=60).strip() not in ('1', '+1'):
+                    raise AvError('native sweep incomplete: ' + stan)
+                v.check('native ' + stan)
+
+            v.command('INIT:CONT OFF')
+            v.command('CALC:PAR:SEL "CH1_WIN1_LINE1_PARAM1"')
+            for cmd in ('SENS:CORR:COLL:METH SPARSOLT', 'SENS:CORR:TST OFF',
+                        'SENS:CORR:ISOL OFF', 'SENS:CORR:SFOR ON',
+                        f'SENS:CORR:COLL:CKIT:SEL {kit_index}'):
+                v.command(cmd)
+            for stan, label in (('STAN1', 'OPEN'), ('STAN2', 'SHORT'), ('STAN3', 'LOAD')):
+                acquire(1, label, stan)
+            v.command('SENS:CORR:SFOR OFF')
+            for stan, label in (('STAN1', 'OPEN'), ('STAN2', 'SHORT'), ('STAN3', 'LOAD')):
+                acquire(2, label, stan)
+            v.command('SENS:CORR:TST ON')
+            acquire(1, 'THROUGH', 'STAN4')
+            v.write('SENS:CORR:COLL:SAVE')
+            time.sleep(.3)
+            if v.query('*OPC?', timeout=60).strip() not in ('1', '+1'):
+                raise AvError('native save incomplete')
+            err = v.error()
+            if not _error_is_clean(err):
+                if not _native_save_warning(err):
+                    raise AvError('native calibration SAVE: ' + err)
+                v.check('native calibration SAVE')
+            if (v.query('SENS:CORR:COLL:METH?').upper() != 'SPARSOLT' or
+                    v.query('SENS:CORR:COLL:METH:TYPE?').upper() != 'SOLT2'):
+                raise AvError('native calibration did not create a SOLT2 structure')
+            log('Seed generation: native structure established; running LibreCAL calibration')
+            cal.release()
+            for name, value in flags.items():
+                v.command(f'SENS:CORR:{name} {value}')
+            v.command(f'SENS:CORR:COLL:CKIT:SEL {kit_index}')
+            v.write('INIT:CONT ' + meta['continuous'])
+            time.sleep(.2)
+            v.check('restore seed-generation options')
+            v.write(f'CALC:PAR:SEL "{meta["selected"]}"')
+            time.sleep(.2)
+            v.check('restore selection')
+            result = self.calibrate(cal, log=log)
+            if self._layout() != meta['layout']:
+                raise AvError('trace layout changed during seed generation')
+            if not v.correction_on():
+                raise AvError('calibration did not leave correction enabled')
+            v.write(f"MMEM:STOR '{target}'")
+            time.sleep(1.2)
+            if v.query('*OPC?', timeout=30).strip() not in ('1', '+1'):
+                raise AvError('seed save incomplete')
+            v.check('seed save')
+            if target.casefold() not in self._memory_files():
+                raise AvError('seed file was not created')
+            log('Seed generation: saved ' + target)
+            return result
+        except Exception as exc:
+            try:
+                v.write(f"MMEM:LOAD '{backup}'")
+                time.sleep(2.5)
+                if v.query('*OPC?', timeout=30).strip() not in ('1', '+1'):
+                    raise AvError('restore incomplete')
+                v.check('rollback')
+                log(f'Seed generation failed; restored original state from {backup}')
+            except Exception as rollback:
+                raise AvError(f'{exc}; rollback failed: {rollback}') from exc
+            raise
+        finally:
+            cal.release()
 
     def kit_info(self):
         """Read class assignments, not acquisition commands. No serial module required."""
@@ -606,17 +735,18 @@ class AV3656B:
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action', choices=['info','kit-info','calibrate','software','export'])
+    ap.add_argument('action', choices=['info','kit-info','calibrate','software','export','make-seed'])
     ap.add_argument('--profile')
     ap.add_argument('--out')
     ap.add_argument('--host', required=True)
     ap.add_argument('--channel', type=int, default=1)
     ap.add_argument('--librecal')
+    ap.add_argument('--seed', help='target .cst filename for make-seed')
     ap.add_argument('--auto-init', action='store_true',
-                    help='load a seed state when the instrument channel is uninitialized')
+                    help='load or generate a seed state when the instrument channel is uninitialized')
     args = ap.parse_args()
-    if args.action in ('calibrate','software') and not args.librecal:
-        ap.error('calibrate requires --librecal COMx')
+    if args.action in ('calibrate','software','make-seed') and not args.librecal:
+        ap.error('this action requires --librecal COMx')
     if args.action in ('software','export') and not args.profile:
         ap.error('specify --profile FILE.json')
     if args.action == 'export' and not args.out:
@@ -633,6 +763,12 @@ if __name__ == '__main__':
         elif args.action == 'export':
             with open(args.profile, encoding='utf8') as source:
                 device.export(json.load(source), args.out)
+        elif args.action == 'make-seed':
+            module = LibreCAL.open(args.librecal)
+            try:
+                print('mean, max:', device.generate_seed(module, seed=args.seed))
+            finally:
+                module.close()
         else:
             module = LibreCAL.open(args.librecal)
             try:

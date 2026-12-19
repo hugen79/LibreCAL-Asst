@@ -430,8 +430,8 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
         bool anyInit = false;
         foreach (const ChannelJob &job, plan) anyInit = anyInit || job.needsInit;
         if (anyInit)
-            onLog(T("AV3656B：未初始化通道将先在仪器内备份原状态，再载入 LibreCAL 初始化种子并重新校准。",
-                    "AV3656B: an uninitialized channel will back up the instrument state, load a LibreCAL initialization seed, then calibrate and verify."));
+            onLog(T("AV3656B：未初始化通道将先备份原状态；种子缺失时尝试用原 AV 系列命令和 LibreCAL 生成，否则载入已有种子，然后重新校准。",
+                    "AV3656B: an uninitialized channel will back up the state, generate a missing seed with the native AV CORR:COLL flow and LibreCAL, or load an existing seed, then calibrate and verify."));
     }
 
     onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",

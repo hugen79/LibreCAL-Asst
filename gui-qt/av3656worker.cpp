@@ -67,6 +67,8 @@ class AvSession {
     bool continuous = false, correction = false, restoreVna = false, restoreCal = false;
     bool writing = false, touchedTarget = false;
     bool seedLoaded = false;
+    bool seedGenerationAttempt = false;
+    QString generatedSeed;
     QString initBackup = "LibreCAL-before-init.cst";
     int step = -1;
     std::vector<double> axis;
@@ -372,12 +374,99 @@ class AvSession {
         throw QString("AV3656B auto-init supports only the standard S11-only or four-trace layout");
     }
 
+    static bool nativeSaveWarning(const QString &text)
+    {
+        const QString s = text.toLower();
+        return s.contains("can't complete calibration") || s.contains("cannot complete calibration") ||
+               s.contains("integrant standard calibration") ||
+               (text.contains(QString::fromUtf8("校准")) &&
+                (text.contains(QString::fromUtf8("不能完成")) || text.contains(QString::fromUtf8("无法完成"))));
+    }
+
+    void switchNativeStandard(int port, const QString &standard)
+    {
+        checkpoint();
+        restoreCal = true;
+        cal.release();
+        const bool through = standard == "THROUGH";
+        cal.setPort(port, standard, through ? 2 : 0);
+        const QStringList states = cal.portStates();
+        require(serialError.isEmpty(), serialError);
+        for (int i = 1; i <= 4; ++i) {
+            QString expected = i == port ? standard : QString("NONE");
+            if (through && i <= 2) expected = i == 1 ? "THROUGH 2" : "THROUGH 1";
+            require(states.value(i - 1) == expected, "LibreCAL did not switch to " + standard);
+        }
+        waitMs(through ? 3000 : 2000);
+    }
+
+    void acquireNative(const QString &stan)
+    {
+        checkpoint();
+        write("INIT:CONT OFF");
+        write(sens() + "CORR:COLL " + stan);
+        require(vna.write("INIT:IMM"), "cannot trigger native calibration sweep");
+        require(query("*OPC?").toInt() == 1, "native calibration sweep did not complete");
+        check("native " + stan);
+    }
+
+    void generateSeed(const QString &selectedName, int kit, bool cont)
+    {
+        const bool tst = flag(query(sens() + "CORR:TST?"));
+        const bool isol = flag(query(sens() + "CORR:ISOL?"));
+        const bool sfor = flag(query(sens() + "CORR:SFOR?"));
+        select("CH1_WIN1_LINE1_PARAM1");
+        write("INIT:CONT OFF");
+        write(sens() + "CORR:COLL:METH SPARSOLT");
+        write(sens() + "CORR:TST OFF");
+        write(sens() + "CORR:ISOL OFF");
+        write(sens() + "CORR:SFOR ON");
+        write(sens() + QString("CORR:COLL:CKIT:SEL %1").arg(kit));
+        struct NativeStandard { const char *stan; const char *name; };
+        const NativeStandard standards[] = {{"STAN1", "OPEN"}, {"STAN2", "SHORT"}, {"STAN3", "LOAD"}};
+        for (const NativeStandard &s : standards) {
+            switchNativeStandard(1, s.name);
+            acquireNative(s.stan);
+        }
+        write(sens() + "CORR:SFOR OFF");
+        for (const NativeStandard &s : standards) {
+            switchNativeStandard(2, s.name);
+            acquireNative(s.stan);
+        }
+        write(sens() + "CORR:TST ON");
+        switchNativeStandard(1, "THROUGH");
+        acquireNative("STAN4");
+        require(vna.write(sens() + "CORR:COLL:SAVE"), "cannot save native calibration");
+        waitMs(300);
+        require(query("*OPC?").toInt() == 1, "native calibration save did not complete");
+        const QString savedError = query("SYST:ERR?");
+        if (!clean(savedError)) {
+            require(nativeSaveWarning(savedError), "native calibration SAVE: " + savedError);
+            check("native calibration SAVE");
+        }
+        require(query(sens() + "CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
+                query(sens() + "CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
+                "native calibration did not create a SOLT2 structure");
+        emit worker.log("AV3656B: native SOLT2 structure established");
+        cal.release();
+        require(serialError.isEmpty(), serialError);
+        write(sens() + "CORR:TST " + (tst ? "ON" : "OFF"));
+        write(sens() + "CORR:ISOL " + (isol ? "ON" : "OFF"));
+        write(sens() + "CORR:SFOR " + (sfor ? "ON" : "OFF"));
+        write(sens() + QString("CORR:COLL:CKIT:SEL %1").arg(kit));
+        write(cont ? "INIT:CONT ON" : "INIT:CONT OFF");
+        select(selectedName);
+        check("native seed restore");
+        require(query(sens() + "CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
+                query(sens() + "CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
+                "native seed paths were not restored");
+    }
+
     void initializeFromSeed()
     {
         require(cfg.channel == 1, "auto-init currently supports CH1 only");
         const int layout = supportedSeedLayout();
         const QString seed = layout == 1 ? "LibreCAL-init.cst" : "LibreCAL-init4.cst";
-        require(memoryHas(seed), "AV3656B initialization seed missing: " + seed);
         const QString selectedName = selection(1);
         require(!selectedName.isEmpty(), "auto-init requires a selected measurement");
         require((layout == 1 && selectedName == "CH1_WIN1_LINE1_PARAM1") ||
@@ -398,12 +487,25 @@ class AvSession {
         require(query("SENS1:SWE:TYPE?").toUpper().startsWith("LIN"), "auto-init requires a linear sweep");
         require(query("TRIG:SOUR?").toUpper().startsWith("IMM"), "auto-init requires Immediate trigger");
         require(!corr, "turn correction OFF before auto-init");
+        const bool haveSeed = memoryHas(seed);
+        if (!haveSeed) {
+            require(query("SENS1:CORR:COLL:CKIT:NAME?").trimmed() == "85033E",
+                    "native seed generation requires calibration kit 85033E");
+        }
         require(vna.write(QString("MMEM:STOR '%1'").arg(initBackup)),
                 "cannot write AV3656B initialization backup");
         waitMs(1200);
         require(query("*OPC?").toInt() == 1, "initialization backup did not complete");
         check("initialization backup");
         require(memoryHas(initBackup), "initialization backup was not created");
+        if (!haveSeed) {
+            seedGenerationAttempt = true;
+            generatedSeed = seed;
+            emit worker.log(QString("AV3656B: seed %1 missing; generating it from native SOLT2 and LibreCAL")
+                            .arg(seed));
+            generateSeed(selectedName, kit, cont);
+            return;
+        }
         emit worker.log(QString("AV3656B: uninitialized CH1; loading %1; backup %2")
                         .arg(seed, initBackup));
         seedLoaded = true;
@@ -449,6 +551,15 @@ class AvSession {
         emit worker.log(QString("AV3656B CH%1 via TCP 1024: ").arg(cfg.channel) + idn);
         check("pre-existing instrument error");
         require(!ids().isEmpty(), "No display window available");
+        checkpoint();
+        require(cal.open(cfg.serialPort) && cal.identify().startsWith("LibreCAL,"), "cannot identify LibreCAL");
+        QObject::connect(&cal, &SerialCal::error, [this](const QString &s) { serialError = s; });
+        portStates = cal.portStates();
+        for (const QString &state : portStates)
+            require(state == "NONE" || state == "OPEN" || state == "SHORT" || state == "LOAD" ||
+                    (state.startsWith("THROUGH ") && state.mid(8).toInt() >= 1 && state.mid(8).toInt() <= 4),
+                    "cannot save LibreCAL port states");
+        restoreCal = true;
         const QString initialMethod = query(sens() + "CORR:COLL:METH?").toUpper();
         const QString initialType = query(sens() + "CORR:COLL:METH:TYPE?").toUpper();
         if (initialMethod == "NONE" && initialType == "NONE") initializeFromSeed();
@@ -474,13 +585,6 @@ class AvSession {
         require(query("TRIG:SOUR?").toUpper().startsWith("IMM"), "set trigger source to Immediate");
         check("measurement catalogue");
         checkpoint();
-        require(cal.open(cfg.serialPort) && cal.identify().startsWith("LibreCAL,"), "cannot identify LibreCAL");
-        QObject::connect(&cal, &SerialCal::error, [this](const QString &s) { serialError = s; });
-        portStates = cal.portStates();
-        for (const QString &state : portStates)
-            require(state == "NONE" || state == "OPEN" || state == "SHORT" || state == "LOAD" ||
-                    (state.startsWith("THROUGH ") && state.mid(8).toInt() >= 1 && state.mid(8).toInt() <= 4),
-                    "cannot save LibreCAL port states");
         restoreVna = true;
         write("INIT:CONT OFF");
         completeTraces();
@@ -717,7 +821,7 @@ public:
                 catch (const QString &) { failure += " Check instrument manually: correction state unknown!"; }
             }
         }
-        if (!completed && seedLoaded) {
+        if (!completed && (seedLoaded || seedGenerationAttempt)) {
             try {
                 require(vna.write(QString("MMEM:LOAD '%1'").arg(initBackup)),
                         "cannot restore original AV3656B state");
@@ -727,6 +831,21 @@ public:
                 failure += " Original pre-init state restored from " + initBackup + ".";
             } catch (const QString &e) {
                 failure += " Original-state rollback failed: " + e;
+            }
+        }
+        if (completed && failure.isEmpty() && !generatedSeed.isEmpty()) {
+            try {
+                require(!memoryHas(generatedSeed), "seed appeared before save: " + generatedSeed);
+                require(vna.write(QString("MMEM:STOR '%1'").arg(generatedSeed)),
+                        "cannot save AV3656B seed");
+                QThread::msleep(1200);
+                require(query("*OPC?").toInt() == 1, "seed save did not complete");
+                check("seed save");
+                require(memoryHas(generatedSeed), "seed file was not created");
+                emit worker.log("AV3656B: seed saved as " + generatedSeed);
+                result += "; seed saved: " + generatedSeed;
+            } catch (const QString &e) {
+                failure += " Seed save failed: " + e;
             }
         }
         vna.close();

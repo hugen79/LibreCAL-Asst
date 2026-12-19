@@ -1,11 +1,45 @@
 import unittest
 from unittest.mock import Mock
 
-from librecal_asst.av3656b import AV3656B, AvError, KEYS, banks, compare, parse_coef, addressed, _Channel, _missing_channel
+from librecal_asst.av3656b import (AV3656B, AvError, KEYS, banks, compare, parse_coef, addressed,
+                                   _Channel, _missing_channel, _native_save_warning, _seed_filename)
 from librecal_asst.solvers import PortTerms
 
 
 class HybridTests(unittest.TestCase):
+    def test_native_save_warning_and_seed_name(self):
+        self.assertTrue(_native_save_warning("Can't complete calibration(can't complete integrant standard calibration)"))
+        self.assertTrue(_native_save_warning('无法完成校准'))
+        self.assertFalse(_native_save_warning('No Errors'))
+        self.assertTrue(_seed_filename('LibreCAL-init.cst'))
+        self.assertFalse(_seed_filename('bad name.cst'))
+        self.assertFalse(_seed_filename('LibreCAL-init'))
+
+    def test_seed_generation_is_ch1_only(self):
+        dev = AV3656B.__new__(AV3656B)
+        dev.channel = 2
+        dev.link = Mock(channel=2)
+        cal = Mock()
+        with self.assertRaisesRegex(AvError, 'CH1 only'):
+            dev.generate_seed(cal)
+        cal.identify.assert_not_called()
+
+    def test_generate_seed_refuses_existing_file_and_other_kits(self):
+        for kit, files, error in (
+                ('85033E', {'librecal-init.cst': '1'}, 'already exists'),
+                ('85032F', {}, '85033E')):
+            dev = AV3656B.__new__(AV3656B)
+            v = dev.link = Mock(channel=1)
+            v.query.side_effect = [kit, '10']
+            dev._snapshot = Mock(return_value={'layout': 1})
+            dev._memory_files = Mock(return_value=files)
+            cal = Mock()
+            cal.identify.return_value = {'stable': True, 'ports': 4}
+            cal.get_port.return_value = 'NONE'
+            with self.assertRaisesRegex(AvError, error):
+                dev.generate_seed(cal)
+            v.write.assert_not_called()
+
     def test_missing_channel_messages(self):
         for text in ('Channel not found.', '通道不存在', '没有发现通道', '未找到通道'):
             self.assertTrue(_missing_channel(text))
@@ -39,16 +73,19 @@ class HybridTests(unittest.TestCase):
         dev.calibrate.assert_called_once_with(cal, log=log)
         v.write.assert_not_called()
 
-    def test_auto_init_requires_seed_before_writing(self):
+    def test_auto_init_generates_missing_seed(self):
         dev = AV3656B.__new__(AV3656B)
         v = dev.link = Mock()
         v.channel = 1
         v.query.side_effect = ['NONE', 'NONE']
         dev._snapshot = Mock(return_value={'layout': 1})
         dev._memory_files = Mock(return_value={})
+        dev.generate_seed = Mock(return_value={'ok': True})
         dev.calibrate = Mock()
-        with self.assertRaisesRegex(AvError, 'seed not found'):
-            dev.calibrate_auto(None, log=lambda _: None)
+        log = lambda _: None
+        cal = object()
+        self.assertEqual(dev.calibrate_auto(cal, log=log), {'ok': True})
+        dev.generate_seed.assert_called_once_with(cal, log=log, seed='LibreCAL-init.cst')
         v.write.assert_not_called()
         dev.calibrate.assert_not_called()
 

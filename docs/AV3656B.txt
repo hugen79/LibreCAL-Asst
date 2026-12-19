@@ -7,17 +7,18 @@ LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
 4. 输入仪器 IP，Socket 端口设为 1024，读取设置。每个通道 7 步，缺少的 S 参数由临时窗口补齐。
    保留一个可用窗口，检查所列通道。运行中勿改动窗口，结束时程序删除自己创建的迹线和窗口。
    已初始化的 SPARSOLT / SOLT2 通道可直接校准。NONE/NONE 自动初始化仅限单一 CH1、一个窗口、
-   S11-only 或标准四条 S 参数迹线、校正关闭、立即触发和线性扫描；其他布局会停止。
-   自动初始化先在仪器内备份为 LibreCAL-before-init.cst，再载入已有的 LibreCAL-init.cst
-   （S11-only）或 LibreCAL-init4.cst（四条迹线）。种子只提供校准结构，随后必须重新测量覆盖并强制复验；
-   原扫描和校准件设置会恢复，失败时尝试恢复备份。种子缺失时停止，不能在没有种子的情况下从 NONE 开始。
-   本机已放入上述两个种子文件，请勿删除；若删除或被清空，自动初始化会停止。
-   程序目前不自动生成第一份种子。原 AV 系列内置校准命令做过受控试验：可建立结构，但 SAVE 会报警告，
-   且保存新种子并重新开启修正后仪器曾再次失去响应。不要把旧的 ENA 兼容 COLL:OPEN 流程用于初始化；
-   详细命令和风险见技术记录 docs/av3656b.md。
+   S11-only 或标准四条 S 参数迹线、85033E 校准件、校正关闭、立即触发和线性扫描；其他布局会停止。
+   自动初始化先在仪器内备份为 LibreCAL-before-init.cst；已有 LibreCAL-init.cst（S11-only）
+   或 LibreCAL-init4.cst（四条迹线）时载入它，种子缺失时先用原 AV 系列 CORR:COLL 命令和 LibreCAL
+   建立结构，再用新的 LibreCAL 测量覆盖并强制复验。旧种子或原生校准的系数不会被信任。
+   原扫描、校准件和原选项会恢复，失败时尝试恢复备份。本机已有两个种子文件；即使被删除，在条件
+   满足时程序也会尝试自动重新生成。
+   原生 SAVE 可能报警告；只有随后的 LibreCAL 校准和复验成功时才保存新种子。该流程仍属实验性：
+   此前外部采集曾导致无响应；若面板冻结或弹出错误窗口，请停止并重启。不要把旧的 ENA 兼容
+   COLL:OPEN 流程用于初始化；详细命令和风险见技术记录 docs/av3656b.md。
    内部窗口 33 或拒绝修正时停止。
-   不要用远程内置标准采集尝试初始化：实测首次 OPEN 后仪器端 sna.exe 崩溃，根因未明。
-   内置 COLL:SAVE 可能改写其他通道。出现崩溃、弹窗或冻结时停止操作并检查面板。
+   旧 ENA 兼容的 COLL:OPEN 曾导致 sna.exe 崩溃，不能用于初始化。普通校准不使用内置 COLL:SAVE；
+   仅种子生成在确认只有单一 CH1 时使用，其他通道会被拒绝。若面板冻结、弹窗或报错，请停止并重启 SNA。
 5. 核对扫描参数和 FACTORY 系数集，开始校准。不要操作仪器或移动电缆。
 6. 程序强制复测开路、短路、负载及双向直通。成功后校正开启；若写入中断或校验失败，
    请确认校正关闭，重新校准或恢复备份。不要使用未验证的系数。
@@ -33,21 +34,23 @@ Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV362
 4. Enter the IP, set Socket port to 1024 and read settings. Expect seven steps per channel.
    Leave a spare window for temporary traces. Do not change the layout until cleanup is complete.
    Initialized SPARSOLT / SOLT2 channels can be calibrated directly. NONE/NONE auto-initialization
-   is limited to one CH1, one window, the standard S11-only or four-S-parameter layout, correction
-   OFF, Immediate trigger and a linear sweep; other layouts stop.
-   It backs up the state to LibreCAL-before-init.cst, then loads the existing on-instrument
-   LibreCAL-init.cst (S11-only) or LibreCAL-init4.cst (four traces). The seed only provides the
-   calibration structure: fresh measurements must overwrite it and pass verification. Original
-   sweep and kit settings are restored; a failure attempts to restore the backup. It stops if the
-   seed is missing and cannot initialize NONE without that seed.
-   Both seeds are already installed on this instrument; do not delete them.
-   The program does not yet generate the first seed automatically. A controlled test of the original
-   AV CORR:COLL commands created a usable structure; however, SAVE emitted a warning and the instrument
-   became unresponsive again after saving a new seed and re-enabling correction. Do not use the old
-   ENA-compatible COLL:OPEN path for initialization; see docs/av3656b.md for the commands and risks.
+   is limited to one CH1, one window, the standard S11-only or four-S-parameter layout, the 85033E
+   calibration kit, correction OFF, Immediate trigger and a linear sweep; other layouts stop.
+   It backs up the state to LibreCAL-before-init.cst. If the matching LibreCAL-init.cst (S11-only) or
+   LibreCAL-init4.cst (four traces) exists it is loaded; if missing, the program first creates the
+   structure with the original AV CORR:COLL commands and LibreCAL, then overwrites it with fresh
+   LibreCAL measurements and forces verification. Coefficients from an old seed or native calibration
+   are not trusted. Original sweep, kit and calibration options are restored; failure attempts to
+   restore the backup. Both seeds are already installed; if deleted, the program tries to regenerate
+   them when the preconditions hold.
+   Native SAVE can report a warning; a new seed is saved only after the following LibreCAL calibration
+   and verification succeed. This flow is experimental: external acquisition previously caused
+   unresponsiveness; if the panel freezes or shows a modal, stop and restart. Do not use the old
+   ENA-compatible COLL:OPEN path for initialization; see docs/av3656b.md for details and risks.
    Native window 33 or refused correction also stops calibration.
-   Do not attempt remote native initialization: sna.exe crashed after OPEN during a bench test.
-   The cause is unknown. Native COLL:SAVE can alter other channels. Stop if the panel freezes.
+   Do not use the old ENA-compatible COLL:OPEN path for initialization: it crashed sna.exe in a bench test.
+   Normal calibration does not use native COLL:SAVE; only seed generation for a single confirmed CH1 does,
+   and it refuses other channels. Stop and restart SNA if the panel freezes, shows a modal, or reports an error.
 5. Check sweep settings and FACTORY, then start. Do not operate the VNA or move cables during the run.
 6. Open, short, load and bidirectional through checks are mandatory. Success enables correction.
    After an interrupted upload or failed check, confirm correction is off and recalibrate or restore a backup.
@@ -64,11 +67,13 @@ Python (from source, module ports initially NONE / 源码版，模块各端口�
 python -m librecal_asst.av3656b info --host <IP>
 python -m librecal_asst.av3656b calibrate --host <IP> --channel 1 --librecal COM11
 python -m librecal_asst.av3656b calibrate --auto-init --host <IP> --channel 1 --librecal COM11
+python -m librecal_asst.av3656b make-seed --host <IP> --librecal COM11 --seed LCSEED-new.cst
 Replace COM11 with your serial port. The calibrate command writes calibration without prompting.
---auto-init loads the CH1 seed when the channel is NONE/NONE, then calibrates. It refuses
-unsupported layouts or missing seeds before writing. Add --auto-init only for the single-CH1
-standard-layout case; do not combine it with a different model or channel.
-请替换实际串口号。第二条命令无需确认即写入校准；--auto-init 用于未初始化的单一 CH1。
+--auto-init loads the matching CH1 seed when the channel is NONE/NONE, generating it with the
+native path first if missing, then calibrates. make-seed explicitly generates the seed matching
+the current S11-only or four-trace layout (CH1, 85033E). Both refuse unsupported layouts or kits.
+请替换实际串口号。calibrate 命令无需确认即写入校准；--auto-init 用于未初始化的单一 CH1。
+make-seed 显式生成与当前 S11-only/四迹线布局匹配的种子；缺少种子时 --auto-init 也会尝试生成。
 
 无需机内初始化的软件修正 / Software-only calibration from an uncalibrated state
 
