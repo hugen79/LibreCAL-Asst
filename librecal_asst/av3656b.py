@@ -109,6 +109,28 @@ def _seed_filename(name):
     return bool(name) and name.casefold().endswith('.cst') and all(c in allowed for c in name)
 
 
+def _window_max_states(v, windows):
+    states = {}
+    for w in sorted(windows):
+        reply = v.query(f'DISP:WIND{w}:MAX?').strip().upper()
+        v.check('window maximize state')
+        if reply not in ('ON', 'OFF', '1', '0'):
+            raise AvError(f'invalid window {w} maximize state: {reply}')
+        states[w] = reply in ('ON', '1')
+    return states
+
+
+def _restore_window_max_states(v, states):
+    for w, on in sorted(states.items()):
+        reply = v.query(f'DISP:WIND{w}:MAX?').strip().upper()
+        v.check('window maximize state')
+        if reply not in ('ON', 'OFF', '1', '0'):
+            raise AvError(f'invalid window {w} maximize state: {reply}')
+        if (reply in ('ON', '1')) != on:
+            v.command(f'DISP:WIND{w}:MAX ' + ('ON' if on else 'OFF'))
+    v.check('window maximize restore')
+
+
 class _Channel(AV3629A):
     def __init__(self, host, port, channel):
         if not 1 <= channel <= 64:
@@ -178,6 +200,8 @@ class _Channel(AV3629A):
         if not missing:
             yield
             return
+        # A temporary second window can unmaximize the original window.
+        max_states = _window_max_states(self, windows)
         win = next((i for i in range(1, 33) if i not in windows), None)
         if not win or self.query(f'DISP:WIND{win}:STAT?') not in ('OFF', '0'):
             raise AvError('no free window')
@@ -200,15 +224,18 @@ class _Channel(AV3629A):
                 raise AvError('unexpected temporary trace layout')
             yield
         finally:
-            for name, sp, i in reversed(owned):
-                if (name, sp) not in self.catalogue():
-                    raise AvError('measurement changed; check temporary window manually')
-                if i in traces():
-                    self.command(f'{prefix}:TRAC{i}:DEL')
-                self.command(f"CALC:PAR:DEL '{name}'")
-            if traces():
-                raise AvError('unexpected traces; temporary window left open')
-            self.command(prefix+':STAT OFF')
+            try:
+                for name, sp, i in reversed(owned):
+                    if (name, sp) not in self.catalogue():
+                        raise AvError('measurement changed; check temporary window manually')
+                    if i in traces():
+                        self.command(f'{prefix}:TRAC{i}:DEL')
+                    self.command(f"CALC:PAR:DEL '{name}'")
+                if traces():
+                    raise AvError('unexpected traces; temporary window left open')
+                self.command(prefix+':STAT OFF')
+            finally:
+                _restore_window_max_states(self, max_states)
             if self.catalogue() != before:
                 raise AvError('measurement catalogue not restored')
 
@@ -374,6 +401,8 @@ class AV3656B:
         if seed.casefold() not in files:
             log(f'Auto-init: {seed} missing; generating it from native SOLT2 and LibreCAL')
             return self.generate_seed(cal, log=log, seed=seed)
+        # The seed is a full state and may also change the window layout.
+        window_states = _window_max_states(v, v.windows())
         backup = 'LibreCAL-before-init.cst'
         v.write(f"MMEM:STOR '{backup}'")
         time.sleep(1.2)
@@ -392,7 +421,7 @@ class AV3656B:
             v.check('seed load')
             loaded = True
             self._restore_after_seed(meta)
-            return self.calibrate(cal, log=log)
+            result = self.calibrate(cal, log=log)
         except Exception as exc:
             if loaded:
                 try:
@@ -405,6 +434,8 @@ class AV3656B:
                 except Exception as rollback:
                     raise AvError(f'{exc}; rollback failed: {rollback}') from exc
             raise
+        _restore_window_max_states(v, window_states)
+        return result
 
     def generate_seed(self, cal, log=print, *, seed=None):
         """Create a .cst seed from a fresh single CH1 using the original AV CORR:COLL path."""

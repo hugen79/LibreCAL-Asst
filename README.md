@@ -42,6 +42,10 @@ Chinese-localized AV3656B replies (for example `没有错误` and `通道未发�
 missing-channel matching bug that affected sparse channel layouts in the GUI was fixed on
 2026-12-20 and verified on the Chinese-language instrument.
 
+Calibration now also preserves each display window's pre-calibration maximize state across seed
+loading and temporary trace windows. Verified on the Chinese instrument with both maximized and
+non-maximized windows.
+
 ![LibreCAL-Asst main window](docs/figures/main-window-en.png)
 
 | Manual | Markdown | Word | PDF |

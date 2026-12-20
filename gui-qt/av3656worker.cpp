@@ -60,6 +60,7 @@ class AvSession {
     QString selected, serialError, activeName, originalName;
     int active = 0, window = 0;
     QSet<int> originalWindows;
+    QMap<int, bool> initialWindowMax;
     QMap<QString, QString> original, added;
     QMap<int, QString> traces;
     QStringList portStates;
@@ -541,6 +542,27 @@ class AvSession {
         check("seed initialization restore");
     }
 
+    void captureInitialWindowMax()
+    {
+        initialWindowMax.clear();
+        for (int w : ids()) initialWindowMax.insert(w, flag(query(win(w) + "MAX?")));
+        check("display window state");
+    }
+
+    void restoreInitialWindowMax(QString &failure)
+    {
+        for (auto it = initialWindowMax.constBegin(); it != initialWindowMax.constEnd(); ++it) {
+            try {
+                const int w = it.key();
+                const bool current = flag(query(win(w) + "MAX?"));
+                if (current != it.value())
+                    write(win(w) + (it.value() ? "MAX ON" : "MAX OFF"), 100);
+            } catch (const QString &e) {
+                failure += " Window maximize restore failed: " + e;
+            }
+        }
+    }
+
     void prepare()
     {
         require(cfg.port == 1024 && cfg.channel >= 1 && cfg.channel <= 64 && cfg.ports == "1,2" && cfg.coefficientSet == "FACTORY",
@@ -560,6 +582,8 @@ class AvSession {
                     (state.startsWith("THROUGH ") && state.mid(8).toInt() >= 1 && state.mid(8).toInt() <= 4),
                     "cannot save LibreCAL port states");
         restoreCal = true;
+        // A seed load or a temporary second window can change the original layout.
+        captureInitialWindowMax();
         const QString initialMethod = query(sens() + "CORR:COLL:METH?").toUpper();
         const QString initialType = query(sens() + "CORR:COLL:METH:TYPE?").toUpper();
         if (initialMethod == "NONE" && initialType == "NONE") initializeFromSeed();
@@ -803,6 +827,7 @@ public:
                 catch (const QString &e) { failure += " Correction restore failed: " + e; }
             }
             removeTemporary(failure);
+            restoreInitialWindowMax(failure);
             try {
                 if (!selected.isEmpty()) select(selected);
                 select(activeName, active);

@@ -2,7 +2,8 @@ import unittest
 from unittest.mock import Mock
 
 from librecal_asst.av3656b import (AV3656B, AvError, KEYS, banks, compare, parse_coef, addressed,
-                                   _Channel, _missing_channel, _native_save_warning, _seed_filename)
+                                   _Channel, _missing_channel, _native_save_warning, _seed_filename,
+                                   _window_max_states, _restore_window_max_states)
 from librecal_asst.solvers import PortTerms
 
 
@@ -46,6 +47,17 @@ class HybridTests(unittest.TestCase):
             self.assertTrue(_missing_channel(text))
         for text in ('No Errors', '没有错误', '', 'CH1'):
             self.assertFalse(_missing_channel(text))
+
+    def test_window_max_state_capture_and_restore(self):
+        v = Mock()
+        v.query.side_effect = ['ON', 'OFF']
+        self.assertEqual(_window_max_states(v, {1, 2}), {1: True, 2: False})
+        v.check.assert_called_with('window maximize state')
+        v.reset_mock()
+        v.query.side_effect = ['OFF', 'ON']
+        _restore_window_max_states(v, {1: True, 2: False})
+        self.assertEqual([c.args[0] for c in v.command.call_args_list],
+                         ['DISP:WIND1:MAX ON', 'DISP:WIND2:MAX OFF'])
 
     def test_supported_seed_layouts(self):
         dev = AV3656B.__new__(AV3656B)

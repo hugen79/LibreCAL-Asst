@@ -47,6 +47,13 @@ Chinese UI test (2026-12-20): the instrument returns `没有错误` for an empty
 `通道未发现。` for a missing channel. Qt and Python auto-init calibration passed. The GUI now
 recognizes the Chinese missing-channel text when reading sparse channel layouts such as CH1+CH3.
 
+窗口状态（2026-12-20）：校准前各显示窗口的最大化状态会被保存，校准结束后恢复；临时补齐
+S 参数的窗口不会让原窗口停留在未最大化/空白布局。已验证原窗口最大化 ON 和 OFF 两种情况。
+
+Window state (2026-12-20): the pre-calibration maximize state of each display window is now
+restored after calibration. Temporary S-parameter windows no longer leave the original window
+unmaximized with blank space. Verified with both maximized and non-maximized original windows.
+
 Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV3629A.
 1. Back up all channels. The GUI overwrites the listed channels in order and stops on failure;
    an already initialized channel is not rolled back automatically.
