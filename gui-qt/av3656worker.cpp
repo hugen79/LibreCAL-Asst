@@ -21,6 +21,7 @@ const char *const keys[] = {"ED,1,1", "ES,1,1", "ER,1,1", "EX,2,1", "EL,2,1", "E
                             "ED,2,2", "ES,2,2", "ER,2,2", "EX,1,2", "EL,1,2", "ET,1,2"};
 const int es22 = 7, et12 = 11;
 const double verificationLimit = 0.05; // acceptance guard, not an uncertainty specification
+const char *const preferredSeed = "LibreCAL-preferred.cst";
 
 void require(bool ok, const QString &why)
 {
@@ -358,10 +359,25 @@ class AvSession {
         return false;
     }
 
-    int supportedSeedLayout()
+    void savePreferredSeed()
     {
-        require(ids() == (QSet<int>() << 1), "auto-init requires exactly one display window");
-        require(onlyCh1(), "auto-init requires only CH1; another measurement channel exists");
+        if (memoryHas(preferredSeed)) {
+            require(vna.write(QString("MMEM:DEL '%1'").arg(preferredSeed)),
+                    "cannot replace AV3656B preferred seed");
+            QThread::msleep(300);
+            check("preferred seed delete");
+        }
+        require(vna.write(QString("MMEM:STOR '%1'").arg(preferredSeed)),
+                "cannot save AV3656B preferred seed");
+        QThread::msleep(1200);
+        require(query("*OPC?").toInt() == 1, "preferred seed save did not complete");
+        check("preferred seed save");
+        require(memoryHas(preferredSeed), "preferred seed file was not created");
+    }
+
+    bool canonicalSeedLayout(int *layout = 0)
+    {
+        if (ids() != (QSet<int>() << 1) || !onlyCh1()) return false;
         const QSet<int> traceSet = ids(1);
         const QMap<QString, QString> cat = catalogue();
         QMap<QString, QString> one;
@@ -370,9 +386,15 @@ class AvSession {
         four.insert("CH1_WIN1_LINE2_PARAM2", "S21");
         four.insert("CH1_WIN1_LINE3_PARAM3", "S12");
         four.insert("CH1_WIN1_LINE4_PARAM4", "S22");
-        if (cat == one && traceSet == (QSet<int>() << 1)) return 1;
-        if (cat == four && traceSet == (QSet<int>() << 1 << 2 << 3 << 4)) return 4;
-        throw QString("AV3656B auto-init supports only the standard S11-only or four-trace layout");
+        if (cat == one && traceSet == (QSet<int>() << 1)) {
+            if (layout) *layout = 1;
+            return true;
+        }
+        if (cat == four && traceSet == (QSet<int>() << 1 << 2 << 3 << 4)) {
+            if (layout) *layout = 4;
+            return true;
+        }
+        return false;
     }
 
     static bool nativeSaveWarning(const QString &text)
@@ -406,7 +428,8 @@ class AvSession {
         checkpoint();
         write("INIT:CONT OFF");
         write(sens() + "CORR:COLL " + stan);
-        require(vna.write("INIT:IMM"), "cannot trigger native calibration sweep");
+        require(vna.write(QString("INIT%1:IMM").arg(cfg.channel)),
+                "cannot trigger native calibration sweep");
         require(query("*OPC?").toInt() == 1, "native calibration sweep did not complete");
         check("native " + stan);
     }
@@ -416,7 +439,7 @@ class AvSession {
         const bool tst = flag(query(sens() + "CORR:TST?"));
         const bool isol = flag(query(sens() + "CORR:ISOL?"));
         const bool sfor = flag(query(sens() + "CORR:SFOR?"));
-        select("CH1_WIN1_LINE1_PARAM1");
+        select(selectedName);
         write("INIT:CONT OFF");
         write(sens() + "CORR:COLL:METH SPARSOLT");
         write(sens() + "CORR:TST OFF");
@@ -465,32 +488,49 @@ class AvSession {
 
     void initializeFromSeed()
     {
-        require(cfg.channel == 1, "auto-init currently supports CH1 only");
-        const int layout = supportedSeedLayout();
-        const QString seed = layout == 1 ? "LibreCAL-init.cst" : "LibreCAL-init4.cst";
-        const QString selectedName = selection(1);
+        const int ch = cfg.channel;
+        require(ch >= 1 && ch <= 64, "auto-init requires a valid channel");
+        int layout = 0;
+        const bool canonical = canonicalSeedLayout(&layout);
+        QString selectedName = selection(ch);
+        if (canonical) {
+            require(selectedName == "CH1_WIN1_LINE1_PARAM1" ||
+                    (layout == 4 && (selectedName == "CH1_WIN1_LINE1_PARAM1" ||
+                                     selectedName == "CH1_WIN1_LINE2_PARAM2" ||
+                                     selectedName == "CH1_WIN1_LINE3_PARAM3" ||
+                                     selectedName == "CH1_WIN1_LINE4_PARAM4")),
+                    "auto-init: unsupported selected measurement");
+        } else if (selectedName.isEmpty()) {
+            const QMap<QString, QString> cat = catalogue();
+            for (auto it = cat.constBegin(); it != cat.constEnd(); ++it) {
+                if (it.value().compare("S11", Qt::CaseInsensitive) == 0) {
+                    selectedName = it.key();
+                    break;
+                }
+            }
+            if (selectedName.isEmpty() && !cat.isEmpty()) selectedName = cat.firstKey();
+        }
         require(!selectedName.isEmpty(), "auto-init requires a selected measurement");
-        require((layout == 1 && selectedName == "CH1_WIN1_LINE1_PARAM1") ||
-                (layout == 4 && (selectedName == "CH1_WIN1_LINE1_PARAM1" ||
-                                 selectedName == "CH1_WIN1_LINE2_PARAM2" ||
-                                 selectedName == "CH1_WIN1_LINE3_PARAM3" ||
-                                 selectedName == "CH1_WIN1_LINE4_PARAM4")),
-                "auto-init: unsupported selected measurement");
-        const int kit = query("SENS1:CORR:COLL:CKIT:SEL?").toInt();
-        const int points = query("SENS1:SWE:POIN?").toInt();
-        const int bw = qRound(query("SENS1:BAND:RES?").toDouble());
-        const double start = query("SENS1:FREQ:STAR?").toDouble();
-        const double stop = query("SENS1:FREQ:STOP?").toDouble();
+        if (!canonical)
+            require(onlyCh1(), "auto-init: native COLL:SAVE is disabled for multi-channel states; "
+                               "use a saved complete-state seed instead");
+        const int kit = query(sens() + "CORR:COLL:CKIT:SEL?").toInt();
+        const int points = query(sens() + "SWE:POIN?").toInt();
+        const int bw = qRound(query(sens() + "BAND:RES?").toDouble());
+        const double start = query(sens() + "FREQ:STAR?").toDouble();
+        const double stop = query(sens() + "FREQ:STOP?").toDouble();
         const bool cont = flag(query("INIT:CONT?"));
-        const bool corr = flag(query("SENS1:CORR:STAT?"));
+        const bool corr = flag(query(sens() + "CORR:STAT?"));
         require(points >= 2 && bw >= 1 && std::isfinite(start) && std::isfinite(stop) && start < stop,
                 "invalid original AV3656B sweep");
-        require(query("SENS1:SWE:TYPE?").toUpper().startsWith("LIN"), "auto-init requires a linear sweep");
+        require(query(sens() + "SWE:TYPE?").toUpper().startsWith("LIN"),
+                "auto-init requires a linear sweep");
         require(query("TRIG:SOUR?").toUpper().startsWith("IMM"), "auto-init requires Immediate trigger");
         require(!corr, "turn correction OFF before auto-init");
-        const bool haveSeed = memoryHas(seed);
+        const QString seed = layout == 1 ? "LibreCAL-init.cst" : "LibreCAL-init4.cst";
+        const bool haveSeed = canonical && memoryHas(seed);
         if (!haveSeed) {
-            require(query("SENS1:CORR:COLL:CKIT:NAME?").trimmed() == "85033E",
+            require(query(sens() + "CORR:COLL:CKIT:NAME?").trimmed() == "85033E",
                     "native seed generation requires calibration kit 85033E");
         }
         require(vna.write(QString("MMEM:STOR '%1'").arg(initBackup)),
@@ -501,9 +541,14 @@ class AvSession {
         require(memoryHas(initBackup), "initialization backup was not created");
         if (!haveSeed) {
             seedGenerationAttempt = true;
-            generatedSeed = seed;
-            emit worker.log(QString("AV3656B: seed %1 missing; generating it from native SOLT2 and LibreCAL")
-                            .arg(seed));
+            if (canonical) {
+                generatedSeed = seed;
+                emit worker.log(QString("AV3656B: seed %1 missing; generating it from native SOLT2 and LibreCAL")
+                                .arg(seed));
+            } else {
+                emit worker.log(QString("AV3656B CH%1: non-standard layout; initializing in place from "
+                                        "native SOLT2 and LibreCAL").arg(ch));
+            }
             generateSeed(selectedName, kit, cont);
             return;
         }
@@ -514,30 +559,32 @@ class AvSession {
         waitMs(2500);
         require(query("*OPC?").toInt() == 1, "initialization seed did not complete");
         check("seed load");
-        require(supportedSeedLayout() == layout, "initialization seed trace layout changed");
-        require(query("SENS1:CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
-                query("SENS1:CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
+        int afterLayout = 0;
+        require(canonicalSeedLayout(&afterLayout) && afterLayout == layout,
+                "initialization seed trace layout changed");
+        require(query(sens() + "CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
+                query(sens() + "CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
                 "initialization seed did not create SOLT2 structure");
-        require(query("SERV:CHAN:ACT?").toInt() == 1, "initialization seed changed active channel");
-        write(QString("SENS1:CORR:COLL:CKIT:SEL %1").arg(kit));
-        write(QString("SENS1:FREQ:STAR %1").arg(start, 0, 'g', 12));
-        write(QString("SENS1:FREQ:STOP %1").arg(stop, 0, 'g', 12));
-        write(QString("SENS1:SWE:POIN %1").arg(points));
-        write(QString("SENS1:BAND:RES %1").arg(bw));
+        require(query("SERV:CHAN:ACT?").toInt() == ch, "initialization seed changed active channel");
+        write(QString("%1CORR:COLL:CKIT:SEL %2").arg(sens()).arg(kit));
+        write(QString("%1FREQ:STAR %2").arg(sens()).arg(start, 0, 'g', 12));
+        write(QString("%1FREQ:STOP %2").arg(sens()).arg(stop, 0, 'g', 12));
+        write(QString("%1SWE:POIN %2").arg(sens()).arg(points));
+        write(QString("%1BAND:RES %2").arg(sens()).arg(bw));
         waitMs(500);
         check("restore initialization sweep");
-        require(query("SENS1:SWE:POIN?").toInt() == points, "seed point-count restore failed");
-        require(std::abs(query("SENS1:FREQ:STAR?").toDouble() - start) <= 1.0 &&
-                std::abs(query("SENS1:FREQ:STOP?").toDouble() - stop) <= 1.0,
+        require(query(sens() + "SWE:POIN?").toInt() == points, "seed point-count restore failed");
+        require(std::abs(query(sens() + "FREQ:STAR?").toDouble() - start) <= 1.0 &&
+                std::abs(query(sens() + "FREQ:STOP?").toDouble() - stop) <= 1.0,
                 "seed frequency restore failed");
-        require(std::abs(query("SENS1:BAND:RES?").toDouble() - bw) < 0.5,
+        require(std::abs(query(sens() + "BAND:RES?").toDouble() - bw) < 0.5,
                 "seed IFBW restore failed");
-        require(query("SENS1:CORR:COLL:CKIT:SEL?").toInt() == kit, "seed kit restore failed");
+        require(query(sens() + "CORR:COLL:CKIT:SEL?").toInt() == kit, "seed kit restore failed");
         write(cont ? "INIT:CONT ON" : "INIT:CONT OFF");
         correct(false);
-        write(QString("CALC1:PAR:SEL \"%1\"").arg(selectedName));
+        write(QString("%1PAR:SEL \"%2\"").arg(calc()).arg(selectedName));
         waitMs(200);
-        require(query("CALC1:PAR:SEL?").trimmed().remove('"') == selectedName,
+        require(query(calc() + "PAR:SEL?").trimmed().remove('"') == selectedName,
                 "seed selection restore failed");
         check("seed initialization restore");
     }
@@ -871,6 +918,17 @@ public:
                 result += "; seed saved: " + generatedSeed;
             } catch (const QString &e) {
                 failure += " Seed save failed: " + e;
+            }
+        }
+        if (completed && failure.isEmpty() && cfg.savePreferredSeed) {
+            try {
+                if (!canonicalSeedLayout()) {
+                    savePreferredSeed();
+                    emit worker.log(QString("AV3656B: complete-state seed saved as %1").arg(preferredSeed));
+                    result += "; preferred seed saved: " + QString(preferredSeed);
+                }
+            } catch (const QString &e) {
+                failure += " Preferred seed save failed: " + e;
             }
         }
         vna.close();

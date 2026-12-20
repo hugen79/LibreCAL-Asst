@@ -35,6 +35,7 @@ struct InstrumentReadResult {
     QString idn;
     QString model;
     QString transport;
+    QString restoredSeed;   // AV3656B complete-state seed loaded before building the plan
     int portCount = 0;
     QVector<ChannelJob> plan;
 };

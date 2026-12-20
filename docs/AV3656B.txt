@@ -6,8 +6,9 @@ LibreCAL-Asst | AV3656B 实验版补充说明 / Experimental support
 3. 每个通道至少显示一条 S 参数迹线，选择立即触发，设好频率、点数和 IFBW。
 4. 输入仪器 IP，Socket 端口设为 1024，读取设置。每个通道 7 步，缺少的 S 参数由临时窗口补齐。
    保留一个可用窗口，检查所列通道。运行中勿改动窗口，结束时程序删除自己创建的迹线和窗口。
-   已初始化的 SPARSOLT / SOLT2 通道可直接校准。NONE/NONE 自动初始化仅限单一 CH1、一个窗口、
-   S11-only 或标准四条 S 参数迹线、85033E 校准件、校正关闭、立即触发和线性扫描；其他布局会停止。
+   已初始化的 SPARSOLT / SOLT2 通道可直接校准。Python 自动初始化和标准种子路径仅限单一 CH1、
+   一个窗口、S11-only 或标准四条 S 参数迹线、85033E 校准件、校正关闭、立即触发和线性扫描。
+   Qt GUI 还支持单一 CH1 的多窗口布局，多通道安全限制见下方 2026-12-20 安全模式说明。
    自动初始化先在仪器内备份为 LibreCAL-before-init.cst；已有 LibreCAL-init.cst（S11-only）
    或 LibreCAL-init4.cst（四条迹线）时载入它，种子缺失时先用原 AV 系列 CORR:COLL 命令和 LibreCAL
    建立结构，再用新的 LibreCAL 测量覆盖并强制复验。旧种子或原生校准的系数不会被信任。
@@ -54,6 +55,27 @@ Window state (2026-12-20): the pre-calibration maximize state of each display wi
 restored after calibration. Temporary S-parameter windows no longer leave the original window
 unmaximized with blank space. Verified with both maximized and non-maximized original windows.
 
+安全模式（2026-12-20，Qt GUI）：单一 CH1 的多窗口/非标准布局可在当前布局上完成原生初始化，
+并保存整机状态种子 LibreCAL-preferred.cst；重启后默认单窗口状态首次读取时会自动载入该种子，
+恢复多窗口/多通道布局和结构，但种子不保证恢复当前校准系数，程序会关闭校正，需重新校准。
+若要禁止自动恢复，先删除仪器内的 LibreCAL-preferred.cst。
+多通道状态只要存在 NONE/NONE 通道，程序不会自动执行原生 COLL:SAVE。2026-12-20 在已有 CH1 时
+对新建 CH2 做自动原生初始化（2 通道、201 点）导致 *OPC? 无应答，需重启 SNA；因此该限制按
+安全模式执行。已初始化的多通道状态可正常校准并保存/恢复 preferred，但该路径尚无实机样本。
+Python 的 make-seed/--auto-init 仍保留原有单 CH1 单窗口标准布局限制。操作前备份，异常时停止。
+
+Safe mode (2026-12-20, Qt GUI): a single CH1 with any multi-window/non-standard layout can be
+native-initialized in place and saved as the complete-state seed LibreCAL-preferred.cst. On the fresh
+post-restart default state the first read automatically loads that seed to restore the
+multi-channel/multi-window layout and calibration structure; live calibration arrays are not
+guaranteed, so correction is turned off and recalibration is required. If a multi-channel state has
+any NONE/NONE channel, the program will not run native COLL:SAVE automatically. A 2-channel/201-point
+CH2 native-init attempt on 2026-12-20 met the known *OPC? timeout and required an SNA restart; this is
+now the safe-mode limit. Already initialized multi-channel states can be calibrated and saved/restored,
+but that path has no hardware-tested sample yet. Python make-seed/--auto-init keeps the original
+single-CH1 single-window restriction. Back up first and stop on any instrument anomaly.
+To disable automatic restore, delete LibreCAL-preferred.cst from the instrument memory.
+
 Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV3629A.
 1. Back up all channels. The GUI overwrites the listed channels in order and stops on failure;
    an already initialized channel is not rolled back automatically.
@@ -61,9 +83,11 @@ Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV362
 3. Display at least one S-parameter per channel, select Immediate trigger and configure each sweep.
 4. Enter the IP, set Socket port to 1024 and read settings. Expect seven steps per channel.
    Leave a spare window for temporary traces. Do not change the layout until cleanup is complete.
-   Initialized SPARSOLT / SOLT2 channels can be calibrated directly. NONE/NONE auto-initialization
-   is limited to one CH1, one window, the standard S11-only or four-S-parameter layout, the 85033E
-   calibration kit, correction OFF, Immediate trigger and a linear sweep; other layouts stop.
+   Initialized SPARSOLT / SOLT2 channels can be calibrated directly. Python auto-initialization and
+   its standard seed paths are limited to one CH1, one window, the standard S11-only or
+   four-S-parameter layout, the 85033E calibration kit, correction OFF, Immediate trigger and a
+   linear sweep. The Qt GUI adds single-CH1 multi-window support and the multi-channel safety limit;
+   see the 2026-12-20 safe-mode note above.
    It backs up the state to LibreCAL-before-init.cst. If the matching LibreCAL-init.cst (S11-only) or
    LibreCAL-init4.cst (four traces) exists it is loaded; if missing, the program first creates the
    structure with the original AV CORR:COLL commands and LibreCAL, then overwrites it with fresh

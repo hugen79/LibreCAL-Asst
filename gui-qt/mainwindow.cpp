@@ -332,6 +332,12 @@ void MainWindow::onInstrumentRead(const InstrumentReadResult &result)
 void MainWindow::applyReadResult(const InstrumentReadResult &result)
 {
     plan.clear();
+    if (!result.restoredSeed.isEmpty())
+        onLog(T("AV3656B: 已自动恢复完整状态种子 %1（恢复多通道/多窗口布局和校准结构；"
+                "校准已关闭，请重新校准）",
+                "AV3656B: restored complete-state seed %1 (multi-channel/multi-window layout and "
+                "calibration structure; correction is OFF, recalibrate before use)")
+              .arg(result.restoredSeed));
     if (result.ok) {
         foreach (const ChannelJob &job, result.plan) {
             if (targetChannel && job.channel != targetChannel) continue;
@@ -430,8 +436,11 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
         bool anyInit = false;
         foreach (const ChannelJob &job, plan) anyInit = anyInit || job.needsInit;
         if (anyInit)
-            onLog(T("AV3656B：未初始化通道将先备份原状态；种子缺失时尝试用原 AV 系列命令和 LibreCAL 生成，否则载入已有种子，然后重新校准。",
-                    "AV3656B: an uninitialized channel will back up the state, generate a missing seed with the native AV CORR:COLL flow and LibreCAL, or load an existing seed, then calibrate and verify."));
+            onLog(T("AV3656B：未初始化通道会先备份原状态；单 CH1 可用原生命令 + LibreCAL 建立结构或载入种子，"
+                    "多通道状态不会自动执行原生 COLL:SAVE。",
+                    "AV3656B: an uninitialized channel backs up the state first; a single CH1 can establish the "
+                    "structure with the native CORR:COLL/LibreCAL path or load a seed, but multi-channel states "
+                    "never run native COLL:SAVE automatically."));
     }
 
     onLog(T("已读取仪器设置：%1 个通道，%2 个校准项目",
@@ -644,6 +653,7 @@ void MainWindow::startChannel(int index)
     cfg.channel = job.channel;
     cfg.level = job.level;
     cfg.stepOffset = job.stepBase;
+    cfg.savePreferredSeed = av3656 && index + 1 == plan.size();
 
     onLog(T("---- 开始校准 CH%1（端口 %2）----",
                         "---- calibrating CH%1 (ports %2) ----")

@@ -7,9 +7,12 @@
 #include <QSet>
 #include <QStringList>
 #include <QTcpSocket>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <climits>
+
+static const char *const avPreferredSeed = "LibreCAL-preferred.cst";
 
 static bool avMissingChannel(QString text)
 {
@@ -22,6 +25,34 @@ static bool avMissingChannel(QString text)
     return text.contains(QString::fromUtf8("通道")) &&
            (text.contains(QString::fromUtf8("没有")) || text.contains(QString::fromUtf8("未")) ||
             text.contains(QString::fromUtf8("找不到")) || text.contains(QString::fromUtf8("不存在")));
+}
+
+static bool avCleanError(QString text)
+{
+    text = text.trimmed();
+    const QString lower = text.toLower();
+    return lower == "no errors" || lower == "no error" ||
+           text == QString::fromUtf8("没有错误") || text == QString::fromUtf8("无错误") ||
+           text == "0" || text.startsWith("0,") || text.startsWith("+0,");
+}
+
+static bool avOff(QString text)
+{
+    text = text.trimmed().toLower();
+    return text == "0" || text == "off" || text == "+0";
+}
+
+static bool avMemoryHas(const QString &catalogue, const QString &name)
+{
+    const QStringList parts = catalogue.split(',');
+    if (parts.size() < 2 || (parts.size() - 2) % 2) return false;
+    for (int i = 2; i + 1 < parts.size(); i += 2) {
+        QString field = parts[i].trimmed();
+        field.remove('"');
+        field.remove('\'');
+        if (field.compare(name, Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
 }
 
 static QList<int> avIds(QString text, int upper)
@@ -63,7 +94,56 @@ static void readAv3656B(Scpi &scpi, InstrumentReadResult &result, const QString 
         return reply;
     };
     auto query = [&](const QString &cmd) { return checkedQuery(cmd, false); };
+    auto channelExists = [&](int ch) -> bool {
+        const QString reply = scpi.query(QString("CALC%1:PAR:CAT?").arg(ch)).trimmed();
+        if (!transportError.isEmpty()) throw transportError;
+        const QString error = scpi.query("SYST:ERR?").trimmed();
+        if (!transportError.isEmpty()) throw transportError;
+        if (avMissingChannel(reply) && avMissingChannel(error)) return false;
+        if (!avCleanError(error))
+            throw QString("AV3656B CH%1 probe: %2")
+                    .arg(ch).arg(error.isEmpty() ? QString("empty SYST:ERR? reply") : error);
+        return true;
+    };
     try {
+        const QString memory = query("MMEM:CAT?");
+        if (avMemoryHas(memory, avPreferredSeed)) {
+            bool freshDefault = false;
+            const QList<int> windows = avIds(query("DISP:CAT?"), 32);
+            if (windows == (QList<int>() << 1)) {
+                const QList<int> traces = avIds(query("DISP:WIND1:CAT?"), 8);
+                QString cat = query("CALC1:PAR:CAT?");
+                cat.remove('"');
+                cat.remove('\'');
+                cat = cat.trimmed();
+                const QString method = query("SENS1:CORR:COLL:METH?").trimmed().toUpper();
+                const QString type = query("SENS1:CORR:COLL:METH:TYPE?").trimmed().toUpper();
+                if (traces == (QList<int>() << 1) &&
+                        cat == "CH1_WIN1_LINE1_PARAM1,S11" &&
+                        method == "NONE" && type == "NONE") {
+                    freshDefault = true;
+                    const int capacity = query("SERV:CHAN:COUN?").toInt();
+                    if (capacity < 1 || capacity > 64)
+                        throw QString("AV3656B: invalid channel capacity");
+                    for (int ch = 2; ch <= capacity && freshDefault; ++ch)
+                        if (channelExists(ch)) freshDefault = false;
+                }
+            }
+            if (freshDefault) {
+                if (!scpi.write(QString("MMEM:LOAD '%1'").arg(avPreferredSeed)))
+                    throw QString("AV3656B: cannot load preferred state seed");
+                QThread::msleep(2500);
+                const QString opc = scpi.query("*OPC?");
+                if (!transportError.isEmpty()) throw transportError;
+                if (opc.trimmed().toInt() != 1)
+                    throw QString("AV3656B: preferred state seed load did not complete");
+                const QString error = scpi.query("SYST:ERR?").trimmed();
+                if (!transportError.isEmpty()) throw transportError;
+                if (!avCleanError(error))
+                    throw QString("AV3656B preferred state seed load: %1").arg(error);
+                result.restoredSeed = QString(avPreferredSeed);
+            }
+        }
         int traces = 0;
         for (int w : avIds(query("DISP:CAT?"), 32))
             traces += avIds(query(QString("DISP:WIND%1:CAT?").arg(w)), 8).size();
@@ -117,6 +197,22 @@ static void readAv3656B(Scpi &scpi, InstrumentReadResult &result, const QString 
         if (seen != traces) throw QString("AV3656B: display and measurement counts disagree (%1 vs %2). "
                                          "Check hidden measurements and read again.").arg(traces).arg(seen);
         if (result.plan.isEmpty()) throw QString("AV3656B: no S-parameter channels found");
+        if (!result.restoredSeed.isEmpty()) {
+            for (const ChannelJob &job : result.plan) {
+                if (job.needsInit) continue;
+                const QString prefix = QString("SENS%1:").arg(job.channel);
+                const QString state = query(prefix + "CORR:STAT?");
+                if (avOff(state)) continue;
+                if (!scpi.write(prefix + "CORR:STAT OFF"))
+                    throw QString("AV3656B CH%1: cannot turn correction off after seed restore").arg(job.channel);
+                QThread::msleep(200);
+                const QString error = scpi.query("SYST:ERR?").trimmed();
+                if (!transportError.isEmpty()) throw transportError;
+                if (!avCleanError(error))
+                    throw QString("AV3656B CH%1 correction-off after seed restore: %2")
+                            .arg(job.channel).arg(error);
+            }
+        }
         result.portCount = 2;
         result.av3656 = true;
         result.ok = true;
