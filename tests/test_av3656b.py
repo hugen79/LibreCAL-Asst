@@ -41,7 +41,8 @@ class HybridTests(unittest.TestCase):
             v.write.assert_not_called()
 
     def test_missing_channel_messages(self):
-        for text in ('Channel not found.', '通道不存在', '没有发现通道', '未找到通道'):
+        for text in ('Channel not found.', '通道不存在', '没有发现通道', '未找到通道',
+                     '通道未发现。', '通道未找到。'):
             self.assertTrue(_missing_channel(text))
         for text in ('No Errors', '没有错误', '', 'CH1'):
             self.assertFalse(_missing_channel(text))

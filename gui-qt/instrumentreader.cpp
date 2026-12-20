@@ -13,11 +13,15 @@
 
 static bool avMissingChannel(QString text)
 {
+    text = text.trimmed();
+    text.remove('"');
+    text.remove('\'');
+    while (text.endsWith('.') || text.endsWith(QChar(0x3002))) text.chop(1);
     text = text.trimmed().toLower();
-    if (text.endsWith('.') || text.endsWith(QChar(0x3002))) text.chop(1);
-    return text == "channel not found" || text == QString::fromUtf8("没有发现通道")
-        || text == QString::fromUtf8("没有找到通道") || text == QString::fromUtf8("通道不存在")
-        || text == QString::fromUtf8("未找到通道") || text == QString::fromUtf8("找不到通道");
+    if (text == "channel not found") return true;
+    return text.contains(QString::fromUtf8("通道")) &&
+           (text.contains(QString::fromUtf8("没有")) || text.contains(QString::fromUtf8("未")) ||
+            text.contains(QString::fromUtf8("找不到")) || text.contains(QString::fromUtf8("不存在")));
 }
 
 static QList<int> avIds(QString text, int upper)

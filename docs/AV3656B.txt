@@ -40,6 +40,13 @@ two-channel 8001-point tests passed but the failure did not reproduce. Treat thr
 high-point-count runs as unverified: back up the full state and seeds, and stop/restart SNA if the
 panel freezes, a query times out or a modal appears. See docs/av3656b.md for details.
 
+中文界面实测（2026-12-20）：中文固件返回“没有错误”和“通道未发现。”；Qt 与 Python 自动初始化
+校准均通过。GUI 已修复非连续通道（例如 CH1+CH3）读取时未识别“通道未发现。”的问题。
+
+Chinese UI test (2026-12-20): the instrument returns `没有错误` for an empty error queue and
+`通道未发现。` for a missing channel. Qt and Python auto-init calibration passed. The GUI now
+recognizes the Chinese missing-channel text when reading sparse channel layouts such as CH1+CH3.
+
 Only for CETC41 AV3656B firmware 1.3.0, per-channel two-port SOLT. Not for AV3629A.
 1. Back up all channels. The GUI overwrites the listed channels in order and stops on failure;
    an already initialized channel is not rolled back automatically.

@@ -38,6 +38,10 @@ and 2/3-channel baselines passed. One Qt run with three channels and 8001 points
 upload and required an SNA restart; two-channel 8001-point retests passed. Treat three-channel,
 high-point-count runs as unverified and keep backups. Details are in the bench notes.
 
+Chinese-localized AV3656B replies (for example `没有错误` and `通道未发现。`) are supported. A
+missing-channel matching bug that affected sparse channel layouts in the GUI was fixed on
+2026-12-20 and verified on the Chinese-language instrument.
+
 ![LibreCAL-Asst main window](docs/figures/main-window-en.png)
 
 | Manual | Markdown | Word | PDF |
