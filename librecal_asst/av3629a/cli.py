@@ -19,14 +19,22 @@ from ..coeffcache import cache_coefficients
 from ..coeffcache import coefficient_source
 from ..librecal import LibreCAL
 from ..solvers import PortTerms
-from .instrument import AV3629A
+from .instrument import AV3629A, AvError
 
 DEFAULT_HOST = os.environ.get('LIBRECAL_AV_HOST', '')
 DEFAULT_PORT = int(os.environ.get('LIBRECAL_AV_PORT', '1024'))
 
 
 def _open(args) -> AV3629A:
-    return AV3629A(args.host, args.port)
+    vna = AV3629A(args.host, args.port)
+    try:
+        # Before set_sweep and outside any cleanup that sends hand_back().
+        if args.func != cmd_info:
+            vna.check_data_routing()
+        return vna
+    except Exception:
+        vna.close()
+        raise
 
 
 def cmd_info(args) -> int:
@@ -36,6 +44,7 @@ def cmd_info(args) -> int:
         print(f'      {vna.points()} points, IFBW {vna.ifbw()} Hz, sweep {vna.sweep_time():.3f} s')
         print(f'      correction {"on" if vna.correction_on() else "off"}, method {vna.correction_type()}')
         try:
+            vna.check_data_routing()
             print(f'      error arrays: {"present" if vna.has_error_arrays() else "absent"}')
         except Exception as exc:
             print(f'      error arrays: cannot tell ({exc})')
@@ -140,6 +149,38 @@ def cmd_verify(args) -> int:
     return 0 if worst < 0.05 and bad == 0 else 1
 
 
+def cmd_response(args) -> int:
+    from .response import display_response
+    vna = AV3629A(args.host, args.port)
+    try:
+        cal = LibreCAL.open(args.librecal)
+        try:
+            mean, peak = display_response(vna, cal, args.replace_memory)
+        finally:
+            try:
+                cal.release()
+            finally:
+                cal.close()
+    finally:
+        vna.close()
+    print(f'S12 DIV active (display/FDATA only, SDATA raw); mean/max {mean:.5g}/{peak:.5g} dB')
+    return 0
+
+
+def cmd_export(args) -> int:
+    from .export import capture, write_s2p
+    if not args.out.lower().endswith('.s2p') or os.path.exists(args.out):
+        raise AvError('Choose a new .s2p file; existing files are not overwritten')
+    vna = AV3629A(args.host, args.port)
+    try:
+        freqs, traces, _ = capture(vna)
+    finally:
+        vna.close()
+    write_s2p(args.out, freqs, traces)
+    print(f'Saved {len(freqs)} panel-verified points to {args.out}')
+    return 0
+
+
 def main(argv=None) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--host', default=DEFAULT_HOST)
@@ -152,6 +193,16 @@ def main(argv=None) -> int:
 
     sub.add_parser('info', parents=[common],
                    help='identify the VNA and the LibreCAL').set_defaults(func=cmd_info)
+
+    e = sub.add_parser('export-hybrid', parents=[common],
+                       help='export active hybrid correction to a new 50-ohm Touchstone file')
+    e.add_argument('--out', required=True)
+    e.set_defaults(func=cmd_export)
+
+    r = sub.add_parser('s12-response', parents=[common],
+                       help='normalize selected S12 display via memory DIV; not full SOLT')
+    r.add_argument('--replace-memory', action='store_true', help='discard existing S12 trace memory')
+    r.set_defaults(func=cmd_response)
 
     c = sub.add_parser('calibrate', parents=[common], help='run the full calibration cycle')
     c.add_argument('--ports', default='1,2')
@@ -171,7 +222,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if not args.host:
         ap.error('no VNA address: pass --host <ip> or set LIBRECAL_AV_HOST')
-    return args.func(args)
+    try:
+        return args.func(args)
+    except AvError as exc:
+        print(f'FAILED: {exc}', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

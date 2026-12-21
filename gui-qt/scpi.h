@@ -25,6 +25,7 @@ public:
                      const QString &vxiDevice, quint16 port, int timeout = 8000);
     bool connectSocket(const QString &host, quint16 port, int timeout);
     static bool isAv3656B(const QString &idn);
+    static bool isAv3629A(const QString &idn);
     void close();
     bool write(const QString &cmd);
     QString query(const QString &cmd);

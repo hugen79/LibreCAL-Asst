@@ -65,6 +65,8 @@ private:
     QTimer *tempTimer;
     bool vnaReady;
     bool av3656 = false;
+    bool av3629 = false;
+    QString expectedIdn;
     bool discardRead = false;
     bool lastRunOk = false;
     bool closePending = false;

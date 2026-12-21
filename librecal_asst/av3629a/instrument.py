@@ -292,6 +292,30 @@ class AV3629A:
         return self.query('SENS:CORR:COLL:METH?').strip()
 
     # ── error-term arrays ───────────────────────────────────────────────────
+    def check_data_routing(self) -> None:
+        """Reject stale CALC:DATA selectors before trusting SCORR or changing state.
+
+        On a disturbed 1.2.5 unit even a SCORR12 query returned valid SDATA.
+        A scalar display makes FDATA distinguishable by length. Finish with
+        SDATA so the observed 12-place delay cannot leave FDATA pending.
+        """
+        fmt = self.query('CALC:FORM?').strip().upper()
+        if fmt not in ('MLOG', 'MLOGARITHMIC', 'MLIN', 'MLINEAR', 'REAL', 'IMAG',
+                       'IMAGINARY', 'PHAS', 'PHASE', 'SWR'):
+            raise AvError('Select a scalar trace (e.g. log magnitude) before calibration')
+        n = self.points()
+        mismatch = None
+        for mode in 'SFSFFS' + 'S' * 12:
+            cmd = f'CALC:DATA? {mode}DATA'
+            reply = self.query(cmd, timeout=120).strip().rstrip(',')
+            count = reply.count(',') + 1
+            expected = n if mode == 'F' else 2 * n
+            if mismatch is None and (count != expected or not reply or reply[0] not in '+-0123456789'):
+                mismatch = f'{cmd}: expected {expected} values, received {count}'
+        if mismatch:
+            raise AvError(f'Unsafe AV3629A data routing ({mismatch}); do not write calibration terms')
+        self.check('AV3629A data routing')
+
     def _scorr(self, k: int, values: list[complex] | None = None):
         """Write (values given) or read (values None) one SCORR array."""
         if values is None:
@@ -319,6 +343,7 @@ class AV3629A:
         The values the instrument computes are irrelevant — every array is overwritten straight afterwards.
         Whatever is connected is measured, which is enough.
         """
+        self.check_data_routing()
         log('    creating the error-term arrays (throwaway calibration)')
         n = self.points()
         self.set_correction(False)
@@ -423,6 +448,8 @@ class AV3629A:
         self.seed_error_arrays(log)
         written = self._write_terms(terms, log)
         bad = self._readback(written)
+        if bad:
+            raise AvError(f'{bad} SCORR arrays failed readback; refusing APPLy')
         self._apply()
         return bad
 

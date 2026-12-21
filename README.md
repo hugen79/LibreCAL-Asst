@@ -1,5 +1,11 @@
 # LibreCAL-Asst
 
+[Windows download / Windows 免安装版](https://github.com/hugen79/LibreCAL-Asst/releases/latest) · [v1.1.0 更新说明 / Release notes](docs/release-1.1.0.md)
+
+> **恢复面板操作**：部分仪器在远程读取或校准结束后仍处于远程模式。请等软件操作结束，再按仪器屏幕提示，按前面板的 **本地（Local）** 或 **ESC** 键，切回本地操作。校准过程中不要切换。
+>
+> **Return to local control:** Some analyzers stay in remote mode after a settings read or calibration. Wait for the operation to finish, then follow the instrument's prompt and press **Local** or **ESC** on the front panel. Do not switch modes during calibration.
+
 Per-point VNA calibration driven by a LibreCAL electronic calibration module. The VNA's error terms are solved
 at **every sweep point** against the LibreCAL's own measured standards, then written into the instrument's
 coefficient arrays so the VNA applies the correction itself.
@@ -7,6 +13,15 @@ coefficient arrays so the VNA applies the correction itself.
 No cal-kit model, no polynomial fit, no fit residual: the reference is the LibreCAL's measured data.
 
 ## Qt GUI
+
+**No electronic isolation calibration:** all GUI SOLT paths write zero EX in both
+directions for every calibrated pair and verify those zeros. LOAD remains a
+reflection standard. No isolation acquisition is requested for single-port,
+response or enhanced response either. Recalibrate instead of recalling old
+profiles with measured leakage. Check isolation with independent 50-ohm loads.
+
+**CETC41 AV3629A 1.2.5:** TCP 1024, single CH1 only, four log-magnitude traces.
+Uses SPARSOLT and reciprocal S21/S12 DIV. [Quick start](docs/AV3629A.txt).
 
 A native Windows GUI (`gui-qt/`, C++ / Qt 5.5.1, Windows XP–11) runs the same calibration engine:
 
@@ -39,7 +54,7 @@ single-CH1 seed-generation path does. The native SAVE warning is accepted only w
 LibreCAL calibration and verification succeed. Seed generation remains experimental: earlier external
 acquisition caused unresponsiveness, so keep backups and stop if the panel freezes. See
 [AV3656B quick start](docs/AV3656B.txt) and
-[bench notes](docs/av3656b.md). This does not enable the AV3629A.
+[bench notes](docs/av3656b.md). The AV3629A uses a separate workflow.
 
 **Combination reliability (2026-12-19):** single-channel Python calibration passed at 201–8001 points,
 30 kHz–100 Hz and several point/IFBW combinations; Qt auto-init, seed generation, S-parameter subsets
@@ -88,11 +103,9 @@ socket, and the Qt GUI adapts to it automatically by reading `*IDN?`. Measured 2
 0.0024 worst through error. See [docs/sna.md](docs/sna.md) for the command differences from the
 E5071C.
 
-The CETC41 AV3629A is driven by [librecal_asst/av3629a](librecal_asst/av3629a) and can be measured, but it
-cannot take a LibreCAL calibration inside the instrument: its correction engine ignores the reverse
-transmission tracking term, so S12 cannot be corrected at all. Why not, with the measurements behind it, is in
-[docs/av3629a-why-no-librecal.md](docs/av3629a-why-no-librecal.md); the instrument notes are in
-[docs/av3629a.md](docs/av3629a.md).
+The AV3629A Qt workflow combines native SOLT and complex trace division. Use the Python
+`export-hybrid` command for corrected Touchstone data, not transmission SDATA alone.
+See [instrument notes](docs/av3629a.md).
 
 | Module | Purpose |
 |---|---|
@@ -211,13 +224,10 @@ box comes back unchanged. They need no hardware.
   [docs/instruments.md](docs/instruments.md).
 - The Siglent SNA has no `:SENS:CORR:TYPE?` query, so the calibration type cannot be read back; the
   coefficient arrays are confirmed by readback instead.
-- The AV3629A can be driven and measured, but a LibreCAL calibration cannot be loaded into it: the engine
-  ignores the reverse transmission tracking term, so S12 is never right. Use `correct_software()` there — see
-  [docs/av3629a-why-no-librecal.md](docs/av3629a-why-no-librecal.md).
+- AV3629A: direct SCORR upload alone is insufficient. Keep correction and both DIV traces active.
 - The E5071C's raw socket (port 5025) is only open when `Telnet Server [ON]` is set on the instrument. VXI-11
   needs no panel setting and is the default; both were verified to give the same calibration accuracy.
-- Isolation is written as 0. Measured leakage on this setup is 0.0002–0.005, so this costs almost nothing;
-  pass `isolation=` to `solve_ports` if a setup needs it.
+- Never use the module's internal LOAD-to-LOAD leakage as an instrument isolation reference.
 - 1.5 MHz IFBW is fast but produces single-point outliers up to 0.29. Prefer 300 Hz or 70 kHz for measurements
   that must be accurate point by point.
 

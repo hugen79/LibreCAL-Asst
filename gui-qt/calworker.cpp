@@ -4,6 +4,7 @@
 #include "scpi.h"
 #include "serialcal.h"
 #include "solver.h"
+#include "noisolation.h"
 
 #include <QThread>
 #include <QSet>
@@ -177,7 +178,12 @@ struct PortStateGuard {
 void CalWorker::run()
 {
     emit log("Starting electronic calibration ...");
+    emit log(QString::fromUtf8("不使用电子校准件进行隔离校正 / No eCal isolation calibration (EX=0 for SOLT)."));
     if (checkStop()) return;
+    if (cfg.av3629) {
+        runAv3629();
+        return;
+    }
     if (cfg.av3656) {
         runAv3656();
         return;
@@ -672,8 +678,6 @@ void CalWorker::run()
             }
             terms.el[pb][pa] = el_ba; terms.et[pb][pa] = et_ba;
             terms.el[pa][pb] = el_ab; terms.et[pa][pb] = et_ab;
-            terms.ex[pb][pa] = std::vector<Complex>(freqs.size(), Complex(0, 0));
-            terms.ex[pa][pb] = std::vector<Complex>(freqs.size(), Complex(0, 0));
 
             emit log(QString("    ET %1->%2 = %3").arg(pa).arg(pb)
                      .arg(et_ba.empty() ? 0.0 : et_ba.front().real(), 0, 'f', 4));
@@ -743,19 +747,36 @@ void CalWorker::run()
         scpi.write(coefficientCommand("ET", etR, etS, etVals, chan));
         arrays += 1;
     }
+    const auto zeroEX = NoIsolation::zeros(freqs.size());
     for (size_t i = 0; i < okPorts.size(); i++) {
         for (size_t j = 0; j < okPorts.size(); j++) {
             if (i == j) continue;
             const int r = okPorts[i], s = okPorts[j];
             scpi.write(coefficientCommand("EL", r, s, terms.el[r][s], chan));
             scpi.write(coefficientCommand("ET", r, s, terms.et[r][s], chan));
-            scpi.write(coefficientCommand("EX", r, s, terms.ex[r][s], chan));
+            if (!scpi.write(coefficientCommand("EX", r, s, zeroEX, chan))) {
+                stateGuard.completed = true; // do not re-enable a partial calibration
+                scpi.write(chp + ":CORR:STAT 0");
+                emit finished(false, QString("CH%1: cannot clear EX,%2,%3").arg(chan).arg(r).arg(s));
+                return;
+            }
             arrays += 3;
         }
     }
     scpi.write(chp + ":CORR:COEF:SAVE");
     QThread::msleep(800);
     scpi.query("*OPC?");
+    // Mandatory even if optional THROUGH verification is unchecked.
+    for (int r : okPorts) for (int s : okPorts) {
+        if (r==s) continue;
+        const QString key=QString("EX,%1,%2").arg(r).arg(s);
+        if (!NoIsolation::cleared(scpi.query(chp+":CORR:COEF? "+key), cfgPoints)) {
+            stateGuard.completed = true; // preserve the requested OFF state on error
+            scpi.write(chp + ":CORR:STAT 0");
+            emit finished(false, QString("CH%1: %2 zero readback failed; check correction state").arg(chan).arg(key));
+            return;
+        }
+    }
     scpi.write(chp + ":CORR:STAT 1");
     // One channel carries one calibration type: measured on this unit, a transmission term written
     // alongside SOLT1 is stored but NOT applied (corrected S21 stayed at the raw value). Say so when

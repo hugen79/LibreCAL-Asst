@@ -30,6 +30,8 @@ public:
         int level;            // 0 = response (thru) calibration, otherwise the reflection path
         int stepOffset;       // where this channel's steps start in the GUI table
         bool av3656 = false;  // exact CETC41 AV3656B 1.3.0; separate socket protocol
+        bool av3629 = false;
+        QString expectedIdn;
         bool savePreferredSeed = false; // this is the final channel of the AV3656B chain
     };
 
@@ -50,6 +52,7 @@ private:
     Config cfg;
     std::atomic<bool> stopped;
     void runAv3656();
+    void runAv3629();
     bool checkStop();
 };
 

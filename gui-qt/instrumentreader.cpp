@@ -266,6 +266,42 @@ void InstrumentReader::run()
     emit done(read(cfg));
 }
 
+ChannelJob InstrumentReader::inspect3629(Scpi &scpi)
+{
+    // Do not infer channel count from windows or stop at a gap. Even STAN1
+    // can hang the instrument with two channels. Unknown replies fail closed.
+    for (int ch = 2; ch <= 64; ++ch) {
+        const QString cat = scpi.query(QString("CALC%1:PAR:CAT?").arg(ch));
+        const QString err = scpi.query("SYST:ERR?");
+        if (avMissingChannel(cat) && err.startsWith("1872,")) continue;
+        if (avCleanError(err)) throw QString("AV3629A: CH%1 detected. Single CH1 only / 多通道受限，未启动校准").arg(ch);
+        throw QString("AV3629A: cannot exclude CH%1: %2").arg(ch).arg(err);
+    }
+    auto q = [&](const QString &cmd) {
+        const QString reply = scpi.query(cmd);
+        const QString err = scpi.query("SYST:ERR?");
+        if (reply.isEmpty() || !avCleanError(err)) throw cmd + ": " + err;
+        return reply;
+    };
+    const QStringList cat = q("CALC1:PAR:CAT?").split(',');
+    QSet<QString> names, params;
+    for (int i = 0; i+1 < cat.size(); i += 2) {
+        names.insert(cat[i]); params.insert(cat[i+1]);
+        if (cat[i].contains("_WIN33_")) throw QString("Exit native calibration first");
+    }
+    if (cat.size()!=8 || names.size()!=4 || !params.contains("S11") || !params.contains("S21") ||
+        !params.contains("S12") || !params.contains("S22"))
+        throw QString("AV3629A: CH1 must have exactly S11, S21, S12, S22 / 请在 CH1 各显示一条四参数迹线");
+    ChannelJob j = {};
+    j.channel=1; j.ports << 1 << 2; j.stepBase=0; j.level=2;
+    j.points=q("SENS1:SWE:POIN?").toInt(); j.ifbw=q("SENS1:BAND:RES?").toDouble();
+    j.startHz=q("SENS1:FREQ:STAR?").toDouble(); j.stopHz=q("SENS1:FREQ:STOP?").toDouble();
+    if (!(j.points>=2 && j.points<=2001 && j.ifbw>0 && j.startHz>=300000 && j.stopHz>j.startHz
+          && j.stopHz<=8.5e9 && q("SENS1:SWE:TYPE?").toUpper().startsWith("LIN")))
+        throw QString("AV3629A: set a linear sweep within 300 kHz - 8.5 GHz / 请先设置线性扫描，终止频率不超过 8.5 GHz");
+    return j;
+}
+
 InstrumentReadResult InstrumentReader::read(const InstrumentReadConfig &cfg)
 {
     InstrumentReadResult result;
@@ -293,8 +329,15 @@ InstrumentReadResult InstrumentReader::read(const InstrumentReadConfig &cfg)
     result.transport = scpi.modeName();
     if (avSocket || fields.value(0).trimmed().startsWith("CETC", Qt::CaseInsensitive)
             || result.model.startsWith("AV", Qt::CaseInsensitive)) {
-        if (!avSocket || !Scpi::isAv3656B(idn)) {
-            result.error = "Experimental support requires CETC41 AV3656B firmware 1.3.0, "
+        if (avSocket && Scpi::isAv3629A(idn)) {
+            result.av3629 = true;
+            try {
+                result.plan << inspect3629(scpi);
+                result.portCount = 2;
+                result.ok = true;
+            } catch (const QString &e) { result.error = e; }
+        } else if (!avSocket || !Scpi::isAv3656B(idn)) {
+            result.error = "Experimental support requires CETC41 AV3656B 1.3.0 or AV3629A 1.2.5, "
                            "socket port 1024. Check the address and port.";
         } else {
             readAv3656B(scpi, result, lastError);

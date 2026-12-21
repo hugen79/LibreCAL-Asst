@@ -1,0 +1,35 @@
+LibreCAL-Asst | AV3629A 单通道混合校准 / Single-channel hybrid calibration
+
+适用机型：CETC41 AV3629A，固件 1.2.5，TCP 1024。此功能为实验性支持。
+
+恢复面板操作：若读取或校准结束后仍处于远程模式，请按仪器屏幕提示，按前面板的本地（Local）或 ESC 键。校准中不要切换。
+After remote operations finish, follow the analyzer prompt and press Local or ESC to regain front-panel control.
+
+1. 仅保留 CH1，显示 S11、S21、S12、S22 各一条，全部使用对数幅度。
+   选择线性扫描、立即触发；示例：300 kHz–8.5 GHz，801 点，IFBW 1 kHz。
+   仪器预置的 9 GHz 超出本次 LibreCAL 的范围，需在仪器上先改到 8.5 GHz 或更低。
+2. VNA 端口 1、2 分别接 LibreCAL 1、2，保持所有继电器为 NONE。接入 USB，等待温度稳定。
+3. 填写仪器 IP，端口 1024，选择实际串口和 FACTORY。点击“读取仪器设置”。
+4. 确认计划仅含 CH1，再点击“开始校准”。程序会覆盖该通道的校准和 S21/S12 存储迹线。
+   先备份 B29xxxxxxxx.cst，执行原生 SOLT、双向复数补偿及强制校验。隔离项 EX 设为零。
+   请勿在过程中改动仪器、接线或退出程序。校验通过后自动另存 LC29xxxxxxxx.cst。
+5. 完成后保持 Correction ON、S21 和 S12 的 DIVide 不变。不要清空存储或更改扫频。
+   校准失败时查看日志，必要时在仪器上调用备份，复核直通后再测量。
+
+隔离说明：LOAD 仅用于反射求解。LibreCAL 内部端口之间可能存在耦合，不能把模块自身泄漏
+当成网分串扰扣除。新版不做隔离校正，保留仪器实际底噪和串扰。旧 CST 不会自动更新。
+测高隔离器件前，用两只独立的 50 Ω 负载分别接在两根测试线末端，检查实际隔离底限。
+
+多通道受限：只要存在 CH2 或其他额外通道，程序就拒绝开始，不能靠指定 CH1 绕过。
+原因是实机在 CH2 原生校准第一步曾停止响应。请先自行保存多通道状态，再准备单通道。
+原生 SDATA 不包含迹线运算，不能直接当作最终传输参数。不要假定面板保存的 S2P 含 DIV。
+校准验证是对同一套标准件的重复测量，不是独立 DUT 的精度保证。
+
+English: AV3629A 1.2.5 only. Set TCP 1024, CH1 only, exactly four S traces in log magnitude,
+linear sweep 300 kHz–8.5 GHz or a subrange, immediate trigger, stable LibreCAL on P1/P2
+in order, all relays NONE, FACTORY. Read settings and start. Additional channels block
+calibration. The program backs up the instrument, replaces calibration and both transmission
+memories, verifies SOLT and reciprocal DIV, then saves a new CST. Keep correction and DIV
+active. SDATA does not include DIV. After a recall, check the through before further use.
+EX is set to zero: do not subtract LibreCAL switch leakage as VNA crosstalk. Check the
+isolation floor with two independent 50-ohm loads. Recalibrate instead of loading old CSTs.

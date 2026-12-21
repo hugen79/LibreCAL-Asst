@@ -62,6 +62,13 @@ bool Scpi::connectAuto(const QString &host, const QString &siclDevice,
     return false;
 }
 
+bool Scpi::isAv3629A(const QString &idn)
+{
+    const QStringList f = idn.split(',');
+    return f.size() == 4 && f[0].trimmed() == "CETC41" && f[1].trimmed() == "AV3629A"
+        && !f[2].trimmed().isEmpty() && f[3].trimmed() == "1.2.5";
+}
+
 bool Scpi::isAv3656B(const QString &idn)
 {
     const QStringList fields = idn.split(',');
@@ -101,6 +108,11 @@ bool Scpi::write(const QString &cmd)
     }
     if (!sock) return false;
     QByteArray line = cmd.toLatin1() + "\n";
+    if (sock->peerPort() == 1024 && cmd.startsWith("MMEM:CAT? \"")) {
+        QTextCodec *codec = QTextCodec::codecForName("GBK");
+        if (!codec || !codec->canEncode(cmd)) return false;
+        line = codec->fromUnicode(cmd) + "\n";
+    }
     if (sock->write(line) != line.size() || !sock->waitForBytesWritten(timeoutMs)) {
         emit error(QString("write failed: %1").arg(sock->errorString()));
         return false;

@@ -4,6 +4,8 @@
 #include "scpi.h"
 #include "serialcal.h"
 #include "solver.h"
+#include "thrucheck.h"
+#include "noisolation.h"
 #include <QMap>
 #include <QSet>
 #include <QUuid>
@@ -437,13 +439,12 @@ class AvSession {
     void generateSeed(const QString &selectedName, int kit, bool cont)
     {
         const bool tst = flag(query(sens() + "CORR:TST?"));
-        const bool isol = flag(query(sens() + "CORR:ISOL?"));
         const bool sfor = flag(query(sens() + "CORR:SFOR?"));
         select(selectedName);
         write("INIT:CONT OFF");
         write(sens() + "CORR:COLL:METH SPARSOLT");
         write(sens() + "CORR:TST OFF");
-        write(sens() + "CORR:ISOL OFF");
+        disableIsolation();
         write(sens() + "CORR:SFOR ON");
         write(sens() + QString("CORR:COLL:CKIT:SEL %1").arg(kit));
         struct NativeStandard { const char *stan; const char *name; };
@@ -475,7 +476,7 @@ class AvSession {
         cal.release();
         require(serialError.isEmpty(), serialError);
         write(sens() + "CORR:TST " + (tst ? "ON" : "OFF"));
-        write(sens() + "CORR:ISOL " + (isol ? "ON" : "OFF"));
+        disableIsolation();
         write(sens() + "CORR:SFOR " + (sfor ? "ON" : "OFF"));
         write(sens() + QString("CORR:COLL:CKIT:SEL %1").arg(kit));
         write(cont ? "INIT:CONT ON" : "INIT:CONT OFF");
@@ -484,6 +485,13 @@ class AvSession {
         require(query(sens() + "CORR:COLL:METH?").toUpper() == "SPARSOLT" &&
                 query(sens() + "CORR:COLL:METH:TYPE?").toUpper() == "SOLT2",
                 "native seed paths were not restored");
+    }
+
+    void disableIsolation()
+    {
+        write(sens() + "CORR:ISOL OFF", 150);
+        require(!flag(query(sens() + "CORR:ISOL?")), "AV3656B: isolation still enabled");
+        check("isolation OFF");
     }
 
     void initializeFromSeed()
@@ -741,18 +749,28 @@ class AvSession {
         const CoeffTable table = reference("P12_THROUGH", 9);
         connectStandard(1, "THROUGH");
         Trace m[4];
-        for (int i = 0; i < 4; ++i) {
-            thru[i] = interpCoeff(table, axis, i);
-            m[i] = trace(names[params[i]].last(), false);
+        for (int i = 0; i < 4; ++i) thru[i] = interpCoeff(table, axis, i);
+        for (int attempt=1; attempt<=3; ++attempt) {
+            for (int i=0; i<4; ++i) m[i] = trace(names[params[i]].last(), false);
+            const QString weak=weakThru(axis,m[1],m[2]);
+            if (weak.isEmpty()) break;
+            const QString msg=QString("AV3656B %1 CH%2 THRU: %3").arg(cfg.host).arg(cfg.channel).arg(weak);
+            require(attempt<3,msg+". Check IP and LibreCAL P1/P2 / 请核对仪器地址与射频接线");
+            emit worker.log(msg+". Holding THRU, rescan / 保持直通并重新扫描");
+            waitMs(500);
+            refresh();
         }
         for (int p = 0; p < 2; ++p) {
             const int k = p*6;
             const Trace &a = thru[p*3], &b = thru[1+p], &c = thru[2-p], &d = thru[3-p*3];
-            terms[k+3].assign(axis.size(), Complex(0,0));
+            terms[k+3] = NoIsolation::zeros(axis.size());
             require(solveLoadMatch(m[p*3], terms[k], terms[k+1], terms[k+2], a,b,c,d, terms[k+4]) &&
                     solveTransTracking(m[1+p], a,b,c,d, terms[k+1], terms[k+4], terms[k+5]),
                     "through solve failed");
-            for (const Complex &z : terms[k+5]) require(std::abs(z) > 0.01, "weak transmission; check THRU");
+            for (size_t j=0;j<axis.size();++j)
+                require(std::abs(terms[k+5][j]) > 0.01,
+                        QString("AV3656B %1 CH%2 %3 tracking invalid @ %4 Hz; check OSL/THRU")
+                        .arg(cfg.host).arg(cfg.channel).arg(params[1+p]).arg(axis[j],0,'g',12));
         }
         for (const Trace &term : terms)
             for (const Complex &z : term) require(std::abs(z) < 1e6, "invalid solved coefficient");
@@ -765,6 +783,8 @@ class AvSession {
         checkpoint();
         const QString cmd = modern ? sens() + "CORR:COEF? " + keys[i] : calc() + QString("DATA? SCORR%1").arg(i+1);
         const Trace actual = parse(cmd, modern);
+        if (i==3 || i==9)
+            require(NoIsolation::cleared(actual,axis.size()),cmd+": nonzero isolation term");
         for (size_t j = 0; j < axis.size(); ++j)
             require(std::abs(actual[j] - expected[j]) <= 1e-6,
                     QString("%1 mismatch at point %2").arg(cmd).arg(int(j+1)));
@@ -777,6 +797,7 @@ class AvSession {
         emit worker.log("AV3656B 1.3.0: hybrid SOLT2 upload; existing calibration will be overwritten");
         correct(false);
         select(names["S11"].last());
+        disableIsolation(); // also covers existing SOLT2 and loaded seeds
         writing = true;
         write(sens() + "CORR:COEF:METH:SOLT2 1,2");
         // This location controls reverse tracking. Do not mutate the actual ES22 in SCORR8.

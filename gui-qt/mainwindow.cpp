@@ -73,8 +73,8 @@ MainWindow::MainWindow(QWidget *parent)
     ui->twSteps->setSelectionBehavior(QAbstractItemView::SelectRows);
 
     connect(ui->btnRefresh, SIGNAL(clicked()), this, SLOT(refreshPorts()));
-    ui->spPort->setToolTip(T("AV3656B 1.3.0：选择 1024，按通道执行双端口校准（实验性）。",
-                            "AV3656B 1.3.0: select 1024 for experimental per-channel SOLT2."));
+    ui->spPort->setToolTip(T("AV3629A（仅 CH1）和 AV3656B：选择 TCP 1024。",
+                            "AV3629A (single CH1 only) and AV3656B: TCP 1024."));
     ui->lPort->setToolTip(ui->spPort->toolTip());
     connect(ui->edHost, SIGNAL(textChanged(QString)), this, SLOT(invalidatePlan()));
     connect(ui->edSicl, SIGNAL(textChanged(QString)), this, SLOT(invalidatePlan()));
@@ -195,13 +195,14 @@ void MainWindow::updateRunEnabled()
 {
     const bool running = isBusy();
     // LibreVNA blocks the start while the module is warming up, unless the operator opts in.
-    const bool tempOk = tempStable || ui->chkAllowUnstable->isChecked();
+    ui->chkAllowUnstable->setEnabled(!running && !av3629);
+    const bool tempOk = tempStable || (!av3629 && ui->chkAllowUnstable->isChecked());
     ui->btnRun->setEnabled(!running && !readerThread && vnaReady && !plan.isEmpty() && calReady && tempOk);
     ui->btnStop->setEnabled(running && !stopRequested);
     ui->gbVna->setEnabled(!running);
     ui->gbCal->setEnabled(!running);
     ui->btnReadVna->setEnabled(!running && !readerThread);
-    ui->chkVerify->setEnabled(!running && !av3656);
+    ui->chkVerify->setEnabled(!running && !av3656 && !av3629);
 
     if (!calReady) ui->lblTemp->setText(T("LibreCAL 未检测到", "LibreCAL not detected"));
     else if (tempStable) ui->lblTemp->setText(T("LibreCAL 温度稳定", "LibreCAL temperature stable"));
@@ -263,13 +264,15 @@ void MainWindow::invalidatePlan()
     if (readerThread) discardRead = true;
     vnaReady = false;
     av3656 = false;
+    av3629 = false;
+    expectedIdn.clear();
     plan.clear();
     showPlan();
     rebuildSteps();
     setWindowTitle("LibreCAL-Asst");
     ui->lblResult->clear();
     ui->lblVnaInfo->setText(ui->spPort->value() == 1024
-        ? T("实验性：AV3656B 1.3.0 · TCP/1024", "Experimental: AV3656B 1.3.0 · TCP/1024")
+        ? T("AV3629A / AV3656B · TCP/1024", "AV3629A / AV3656B · TCP/1024")
         : T("请重新读取仪器设置", "Read instrument settings again"));
     updateRunEnabled();
 }
@@ -346,6 +349,8 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
         }
     }
     av3656 = result.ok && result.av3656;
+    av3629 = result.av3629;
+    expectedIdn = result.idn;
     if (av3656) {
         QStringList blocked;
         for (const ChannelJob &job : plan)
@@ -369,8 +374,11 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
         const QString error = !result.ok ? result.error : targetChannel
             ? T("未检测到可校准的 CH%1。", "CH%1 not found in the calibration plan.").arg(targetChannel)
             : T("未检测到可校准通道。", "No eligible channels found.");
-        ui->lblVnaInfo->setText(T("读取失败，请查看日志（AV3656B 使用端口 1024）",
-                                  "Read failed. See log (AV3656B: port 1024)."));
+        ui->lblVnaInfo->setText(av3629 ? (error.contains("CH1 only")
+            ? T("AV3629A 受限：仅支持单通道 CH1，请查看日志", "AV3629A restricted: single CH1 only. See log.")
+            : error.contains("8.5 GHz") ? T("AV3629A：请设置 300 kHz–8.5 GHz 范围内的线性扫描", "AV3629A: use linear sweep within 300 kHz–8.5 GHz")
+            : T("AV3629A 未就绪，请查看日志", "AV3629A not ready. See log."))
+            : T("读取失败，请查看日志（AV 系列使用端口 1024）", "Read failed. See log (AV: port 1024)."));
         ui->lblVnaInfo->setToolTip(error);
         if (!error.isEmpty()) onLog("ERROR: " + error);
         vnaReady = false;
@@ -380,7 +388,7 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
         return;
     }
 
-    if (av3656) ui->chkVerify->setChecked(true);
+    if (av3656 || av3629) ui->chkVerify->setChecked(true);
     vnaReady = true;
     {
         // Remember an address that actually answered, so the next launch reconnects to it.
@@ -417,7 +425,7 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
 
     QString model = result.model;
     if (model.isEmpty()) model = T("未知", "unknown");
-    setWindowTitle(QString("LibreCAL-Asst · %1").arg(model));
+    setWindowTitle(QString("LibreCAL-Asst v1.1.0 · %1 · EX=0").arg(model));
     // The sweep is per channel, so it is shown next to each channel instead of here.
     ui->lblVnaInfo->setText(QString("%1 · %2 %3 · %4 · %5")
                             .arg(model)
@@ -428,6 +436,11 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
     ui->lblVnaInfo->setToolTip(T("点数与 IFBW 属于每个通道，显示在下方「校准项目」里",
                                  "Point count and IFBW belong to each channel; they are shown "
                                  "under \"Calibration items\""));
+    if (av3629) {
+        ui->lblVnaInfo->setText(T("AV3629A 1.2.5 · 单 CH1 · 多通道受限", "AV3629A 1.2.5 · CH1 only · multi-channel blocked"));
+        onLog(T("AV3629A：仅支持单通道。请连接 P1→1、P2→2；四条迹线使用对数幅度。将备份 CST、重做 SOLT、写入双向 DIV 并强制校验。",
+                "AV3629A: CH1 only. Connect P1 to 1 and P2 to 2. Use log magnitude on all four traces. CST backup, SOLT, reciprocal DIV and verification required."));
+    }
     if (av3656) {
         ui->lblVnaInfo->setText(T("实验性：AV3656B 1.3.0 · TCP/1024 · %1 个通道",
                                   "Experimental: AV3656B 1.3.0 · TCP/1024 · %1 channel(s)").arg(plan.size()));
@@ -455,7 +468,7 @@ void MainWindow::applyReadResult(const InstrumentReadResult &result)
 
 void MainWindow::showPlan()
 {
-    ui->gbPorts->setTitle(av3656
+    ui->gbPorts->setTitle(av3629 ? T("AV3629A · 单通道混合校准（多通道受限）", "AV3629A · Single-channel hybrid only") : av3656
         ? T("校准项目（实验性：按通道执行 SOLT2，端口 1、2）", "Calibration items (experimental: per-channel SOLT2, ports 1,2)")
         : T("校准项目（自动检测：所有通道与端口，运行时全部校准）",
             "Calibration items (detected automatically: every channel and port, all calibrated in one run)"));
@@ -521,6 +534,16 @@ void MainWindow::rebuildSteps()
     QVector<QStringList> rows;
     foreach (const ChannelJob &job, plan) {
         const QString chTag = QString("CH%1 · ").arg(job.channel);
+        if (av3629) {
+            const QStringList standards = QStringList() << "OPEN" << "SHORT" << "LOAD";
+            for (const QString &s : standards)
+                rows << (QStringList() << chTag+s << T("端口 1、2 同时采集", "Acquire both ports"));
+            rows << (QStringList() << chTag+"THRU" << T("求解十二项误差", "Solve twelve terms"))
+                 << (QStringList() << chTag+"SOLT" << T("双端口校准（不做隔离校正）", "SOLT without isolation correction"))
+                 << (QStringList() << chTag+"DIV" << T("反向跟踪与双向补偿", "Reverse tracking and reciprocal DIV"))
+                 << (QStringList() << chTag+T("校验", "Verify") << T("开短负载、直通及显示幅相", "OSL, through and display magnitude/phase"));
+            continue;
+        }
         for (int i = 0; i < job.ports.size(); i++) {
             const int p = job.ports[i];
             foreach (const QString &name, QStringList() << "OPEN" << "SHORT" << "LOAD")
@@ -587,6 +610,11 @@ void MainWindow::startCalibration()
         QMessageBox::warning(this, "LibreCAL", m);
         return;
     }
+    if (av3629 && !autoConfirm) {
+        const QString msg = T("仅支持单通道 CH1。确认 LibreCAL 端口 1、2 按序连接。\n将备份 CST，覆盖原校准及 S21/S12 存储迹线，并启用 DIV。校准中请勿操作仪器。\n原始 SDATA 不包含 DIV 补偿。继续？",
+            "Single CH1 only. Connect LibreCAL ports 1 and 2 in order.\nBack up CST, replace calibration and S21/S12 trace memory, then enable DIV. Do not operate the VNA during calibration.\nSDATA excludes DIV. Continue?");
+        if (QMessageBox::warning(this, "AV3629A", msg, QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Ok) return;
+    }
     if (av3656 && !autoConfirm) {
         const QString msg = T("AV3656B 1.3.0（实验性）：将依次覆盖以下通道的校准系数：\n\n%1\n\n"
                               "已初始化通道不自动回滚；自动初始化失败时会尝试恢复初始化前备份。\n"
@@ -645,11 +673,13 @@ void MainWindow::startChannel(int index)
     foreach (int p, job.ports) ps << QString::number(p);
     cfg.ports = ps.join(",");
     cfg.av3656 = av3656;
+    cfg.av3629 = av3629;
+    cfg.expectedIdn = expectedIdn;
     cfg.points = job.points;
     cfg.ifbw = job.ifbw;
     cfg.startHz = job.startHz;
     cfg.stopHz = job.stopHz;
-    cfg.verify = av3656 || ui->chkVerify->isChecked();
+    cfg.verify = av3656 || av3629 || ui->chkVerify->isChecked();
     cfg.channel = job.channel;
     cfg.level = job.level;
     cfg.stepOffset = job.stepBase;
@@ -753,6 +783,9 @@ void MainWindow::onFinished(bool ok, const QString &message)
     }
 
     chainRunning = false;
+    const QString localHint = T("若仪器仍处于远程模式，请按屏幕提示，按前面板的本地（Local）或 ESC 键恢复面板操作。",
+                                "If the analyzer remains in remote mode, follow its prompt and press Local or ESC on the front panel.");
+    onLog(localHint);
     if (stopRequested && !closePending && (!ok || planIndex + 1 < plan.size())) {
         lastRunOk = false;
         ui->lblResult->setText(T("校准已停止", "Calibration stopped"));
@@ -773,9 +806,9 @@ void MainWindow::onFinished(bool ok, const QString &message)
 
     if (!autoConfirm) {
         if (ok)
-            QMessageBox::information(this, T("校准完成", "Calibration complete"), message);
+            QMessageBox::information(this, T("校准完成", "Calibration complete"), message + "\n\n" + localHint);
         else
-            QMessageBox::critical(this, T("校准失败", "Calibration failed"), message);
+            QMessageBox::critical(this, T("校准失败", "Calibration failed"), message + "\n\n" + localHint);
     }
 }
 

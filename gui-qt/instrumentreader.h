@@ -30,6 +30,7 @@ struct InstrumentReadConfig {
 struct InstrumentReadResult {
     bool ok = false;
     bool av3656 = false;  // only set for a verified AV3656B on the dedicated socket
+    bool av3629 = false;
     QString host;
     QString error;       // transport failure text when !ok
     QString idn;
@@ -49,6 +50,7 @@ class InstrumentReader : public QObject
 public:
     explicit InstrumentReader(const InstrumentReadConfig &cfg, QObject *parent = 0);
     static InstrumentReadResult read(const InstrumentReadConfig &cfg);
+    static ChannelJob inspect3629(class Scpi &scpi);
     InstrumentReadConfig cfg;
 public slots:
     void run();

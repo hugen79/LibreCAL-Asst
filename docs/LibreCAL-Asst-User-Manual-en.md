@@ -2,7 +2,9 @@
 
 ## Graphical interface · E5071C / Siglent SNA5000X series
 
-*Version 1.0 · December 2026*
+*Version 1.1.0 · December 2026*
+
+For AV3629A and AV3656B, see the included model guides. No model uses the electronic module for isolation calibration.
 
 
 ## 1  Overview
@@ -123,6 +125,8 @@ Notes:
 *Figure 2  Calibration types and colours (chosen automatically from what a channel can measure)*
 
 ## 7  Procedure
+
+> **Return to local control:** Some analyzers stay in remote mode after a settings read or calibration. Wait for the operation to finish, then follow the instrument's prompt and press **Local** or **ESC** on the front panel. Do not switch modes during calibration.
 
 1. Connect the hardware and power up.
 2. Set the traces and sweep (points, IFBW, span) on the VNA for every channel to calibrate.

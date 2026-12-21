@@ -10,4 +10,4 @@ Only what was validated on real hardware is included here:
 See docs/verified.md for the measured results and docs/e5071c.md for the instrument notes.
 """
 
-__version__ = '1.0.0'
+__version__ = '1.1.0'
